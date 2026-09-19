@@ -21,7 +21,7 @@ repost bots. Optional hard-block via Reddit API behind explicit opt-in.
 3. Scoring: total>=700k (1), velocity>=300/d over max(age,90d) (1), link-heavy (1), session repetition>=3 (1), generated username (0.5). Threshold >=3.
 4. NEVER-block short-circuit: age<7d, deleted/no-data, allowlisted, previously restored. No single-signal blocks.
 5. Modes: `watch` (highlight only, DEFAULT) → `soft` (auto-hide + Undo toast) → `hard` (soft + `POST /api/block_user`, requires `hardBlockEnabled=false` by default). Kill-switch pauses on >20% restores/24h.
-6. Storage is `chrome.storage.local` throughout: `users` (TTL 7d), `verdicts` (TTL 30d), `blocklog[]` capped 500, `allowlist[]`, `settings{}`, `stats{}`.
+6. Storage is `chrome.storage.local` throughout: `users` (TTL 7d), `verdicts` (TTL 30d, single object per user), `blocklog[]` capped 500 transition-only (log on new/changed verdict or changed signals; dedupe batch, cache-first, allows never logged), `allowlist[]`, `settings{}`, `stats{}`.
 
 ## Commands
 

@@ -487,23 +487,55 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       switch (message.type) {
         case 'CHECK_USERS': {
           const { usernames, feedRepetition } = message;
-          rlog('info', 'CHECK_USERS received', { count: usernames.length, usernames: usernames.slice(0, 10), feedRepetition });
+
+          // 1. Dedupe incoming usernames case-insensitively
+          const seen = new Set();
+          const uniqueUsernames = [];
+          for (const u of usernames) {
+            const key = u.toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              uniqueUsernames.push(u);
+            }
+          }
+          rlog('info', 'CHECK_USERS received', { received: usernames.length, unique: uniqueUsernames.length, usernames: uniqueUsernames.slice(0, 10), feedRepetition });
+
           const results = {};
+          const userDataMap = await getUserData(uniqueUsernames);
+          const now = Date.now();
 
-          const userDataMap = await getUserData(usernames);
+          for (const username of uniqueUsernames) {
+            const key = username.toLowerCase();
 
-          for (const username of usernames) {
+            // 2. Cache-first: check verdictCache (already TTL-filtered at load, but double-check)
+            const cachedVerdict = verdictCache.get(key);
+            if (cachedVerdict && (now - cachedVerdict.ts) < CACHE_TTL.verdicts) {
+              rlog('trace', 'Cache hit, returning verdict', { username, verdict: cachedVerdict.verdict, signals: cachedVerdict.signals, ageMs: now - cachedVerdict.ts });
+              results[username] = cachedVerdict;
+              // Do NOT increment checkedToday on cache hit
+              continue;
+            }
+
+            // 3. Skip allowlisted/restored/no-data (these still go to verdictCache but not blocklog)
             if (await shouldSkipUser(username)) {
-              results[username] = { verdict: 'allow', signals: ['allowlisted'], score: 0 };
+              const allowEntry = { verdict: 'allow', signals: ['allowlisted'], score: 0, ts: now };
+              verdictCache.set(key, allowEntry);
+              await saveVerdictCache({ [key]: allowEntry });
+              results[username] = allowEntry;
               rlog('trace', 'User skipped (allowlisted/restored)', { username });
+              statsCache.checkedToday++;
               continue;
             }
 
             const data = userDataMap[username];
 
             if (!data) {
-              results[username] = { verdict: 'allow', signals: ['no_data'], score: 0 };
+              const noDataEntry = { verdict: 'allow', signals: ['no_data'], score: 0, ts: now };
+              verdictCache.set(key, noDataEntry);
+              await saveVerdictCache({ [key]: noDataEntry });
+              results[username] = noDataEntry;
               rlog('trace', 'User skipped (no data)', { username });
+              statsCache.checkedToday++;
               continue;
             }
 
@@ -524,17 +556,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               }
             }
 
-            const verdictEntry = { verdict, signals, score, ts: Date.now() };
-            verdictCache.set(username.toLowerCase(), verdictEntry);
-            await saveVerdictCache({ [username.toLowerCase()]: verdictEntry });
+            const verdictEntry = { verdict, signals, score, ts: now };
 
-            // Only log non-allow verdicts to blocklog (allowlisted/no_data/restored also skip)
-            if (verdict !== 'allow') {
+            // 4. Transition-only logging: compare with prior cached verdict
+            const prior = verdictCache.get(key);
+            const shouldLog = !prior ||
+              prior.verdict !== verdict ||
+              (['watch', 'soft', 'hard'].includes(verdict) && JSON.stringify(prior.signals) !== JSON.stringify(signals));
+
+            verdictCache.set(key, verdictEntry);
+            await saveVerdictCache({ [key]: verdictEntry });
+
+            // 5. Only log to blocklog on transition AND only for watch/soft/hard (never allow/allowlisted/no_data)
+            if (shouldLog && ['watch', 'soft', 'hard'].includes(verdict)) {
               await logAction(username, signals, settingsCache.mode, verdict);
+            } else if (shouldLog) {
+              rlog('trace', 'Transition but verdict not loggable', { username, verdict, prior: prior?.verdict });
+            } else {
+              rlog('trace', 'No transition, skipping log', { username, verdict });
             }
-            results[username] = verdictEntry;
 
-            statsCache.checkedToday++;
+            results[username] = verdictEntry;
+            statsCache.checkedToday++; // Only on fresh scoring
 
             rlog('trace', 'User scored', { username, totalKarma: data.link + data.comment, ageDays: Math.max(1, Math.floor((Date.now() / 1000 - data.created) / 86400)), velocity: ((data.link + data.comment) / Math.max(90, (Date.now() / 1000 - data.created) / 86400)).toFixed(1), signals, score, verdict });
           }
