@@ -93,6 +93,9 @@ const LOG_LEVEL_OPTIONS = [
 let settings = { ...getDefaultSettings() };
 let allowlist = new Set();
 let log = [];
+let logFilterText = '';
+let logFilterVerdict = 'all';
+const LOG_RENDER_CAP = 200;
 
 document.addEventListener('DOMContentLoaded', async () => {
   await loadAllData();
@@ -266,18 +269,51 @@ function renderLog() {
   const tbody = document.getElementById('logTableBody');
   const emptyState = document.getElementById('logEmpty');
   const table = document.getElementById('logTable');
+  const countEl = document.getElementById('logFilterCount');
+  const verdictSelect = document.getElementById('logFilterVerdict');
 
   if (!log || log.length === 0) {
     tbody.innerHTML = '';
     emptyState.style.display = 'block';
     table.style.display = 'none';
+    if (countEl) countEl.textContent = '';
     return;
   }
+
+  // Dynamically add "allow" option only if any logged entries have it
+  const hasAllow = log.some(e => e.verdict === 'allow');
+  const allowOpt = verdictSelect.querySelector('option[data-allow]');
+  if (hasAllow && !allowOpt) {
+    const opt = document.createElement('option');
+    opt.value = 'allow';
+    opt.textContent = 'Allow';
+    opt.dataset.allow = '1';
+    verdictSelect.appendChild(opt);
+  } else if (!hasAllow && allowOpt) {
+    allowOpt.remove();
+  }
+
+  // Filter
+  const filtered = log.filter(entry => {
+    if (logFilterText && !entry.user.toLowerCase().includes(logFilterText.toLowerCase())) return false;
+    if (logFilterVerdict !== 'all' && entry.verdict !== logFilterVerdict) return false;
+    return true;
+  });
+
+  const total = filtered.length;
+  const capped = total > LOG_RENDER_CAP;
+  const visible = capped ? filtered.slice(0, LOG_RENDER_CAP) : filtered;
 
   emptyState.style.display = 'none';
   table.style.display = 'table';
 
-  tbody.innerHTML = log.map(entry => {
+  if (countEl) {
+    countEl.textContent = capped
+      ? 'Showing ' + LOG_RENDER_CAP + ' of ' + total
+      : (total === log.length ? '' : 'Showing ' + total + ' of ' + log.length);
+  }
+
+  tbody.innerHTML = visible.map(entry => {
     const time = new Date(entry.timestamp).toLocaleString([], {
       month: 'short',
       day: 'numeric',
@@ -362,6 +398,17 @@ function setupEventListeners() {
     if (!confirm('Clear entire action log? This cannot be undone.')) return;
     await chrome.storage.local.set({ blocklog: [] });
     await loadAllData();
+    renderLog();
+  });
+
+  // Log filter listeners
+  document.getElementById('logFilterText').addEventListener('input', (e) => {
+    logFilterText = e.target.value.trim();
+    renderLog();
+  });
+
+  document.getElementById('logFilterVerdict').addEventListener('change', (e) => {
+    logFilterVerdict = e.target.value;
     renderLog();
   });
 

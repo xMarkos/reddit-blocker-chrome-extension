@@ -414,6 +414,59 @@
       flex-wrap: wrap;
     }
 
+    .log-filter-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+
+    .log-filter-input {
+      flex: 1;
+      min-width: 160px;
+      padding: 6px 10px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 13px;
+      background: #fff;
+      color: #1a1a1b;
+    }
+
+    .log-filter-select {
+      padding: 6px 10px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 13px;
+      background: #fff;
+      color: #1a1a1b;
+    }
+
+    .log-filter-count {
+      font-size: 12px;
+      color: #888;
+      white-space: nowrap;
+    }
+
+    .log-scroll-container {
+      max-height: 360px;
+      overflow-y: auto;
+      border: 1px solid #e5e5e5;
+      border-radius: 6px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .log-filter-input,
+      .log-filter-select {
+        border-color: #333;
+        background: #2d2d2d;
+        color: #fff;
+      }
+      .log-scroll-container {
+        border-color: #333;
+      }
+    }
+
     .log-table {
       width: 100%;
       border-collapse: collapse;
@@ -671,7 +724,18 @@
           <button class="btn btn-danger" id="clearLogBtn">Clear Log</button>
         </div>
       </div>
-      <div style="overflow-x: auto;">
+      <div class="log-filter-bar">
+        <input type="text" class="log-filter-input" id="logFilterText" placeholder="Filter by username...">
+        <select class="log-filter-select" id="logFilterVerdict">
+          <option value="all">All verdicts</option>
+          <option value="watch">Watch</option>
+          <option value="soft">Soft</option>
+          <option value="hard">Hard</option>
+          <option value="restored">Restored</option>
+        </select>
+        <span class="log-filter-count" id="logFilterCount"></span>
+      </div>
+      <div class="log-scroll-container">
         <table class="log-table" id="logTable">
           <thead>
             <tr>
@@ -687,7 +751,7 @@
         </table>
       </div>
       <div class="empty-state" id="logEmpty" style="display: none;">
-        <div class="empty-state-icon">📋</div>
+        <div class="empty-state-icon">No actions logged yet</div>
         <p>No actions logged yet</p>
       </div>
     </section>
