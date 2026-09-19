@@ -429,8 +429,11 @@ async function logAction(username, signals, mode, verdict) {
 
     await chrome.storage.local.set({ [STORAGE_KEYS.BLOCKLOG]: log });
 
-    statsCache.hiddenToday++;
-    await saveStats();
+    // Only count watch/soft/hard as "hidden" — allow/restored are not hidden
+    if (['watch', 'soft', 'hard'].includes(verdict)) {
+      statsCache.hiddenToday++;
+      await saveStats();
+    }
 
     await checkKillSwitch(log);
   } catch (e) {
@@ -525,7 +528,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             verdictCache.set(username.toLowerCase(), verdictEntry);
             await saveVerdictCache({ [username.toLowerCase()]: verdictEntry });
 
-            await logAction(username, signals, settingsCache.mode, verdict);
+            // Only log non-allow verdicts to blocklog (allowlisted/no_data/restored also skip)
+            if (verdict !== 'allow') {
+              await logAction(username, signals, settingsCache.mode, verdict);
+            }
             results[username] = verdictEntry;
 
             statsCache.checkedToday++;
