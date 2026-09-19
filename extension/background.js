@@ -108,6 +108,9 @@ async function init() {
 
     if (data[STORAGE_KEYS.TOKEN_BUCKET]) {
       tokenBucket = { ...TOKEN_BUCKET_CONFIG, ...data[STORAGE_KEYS.TOKEN_BUCKET] };
+      // queue is in-memory only (holds functions, never persisted); restored
+      // state carries queueDepth for observability, not the queue itself
+      tokenBucket.queue = [];
       // Restore 429 backoff state
       rateLimitedUntil = tokenBucket.rateLimitedUntil || 0;
       consecutive429 = tokenBucket.consecutive429 || 0;
@@ -207,7 +210,7 @@ async function saveTokenBucket() {
       consecutive429,
       mutationLimitedUntil,
       consecutiveMutationLimited,
-      queueDepth: tokenBucket.queue.length
+      queueDepth: Array.isArray(tokenBucket.queue) ? tokenBucket.queue.length : 0
     };
     await DB.kvSet(STORAGE_KEYS.TOKEN_BUCKET, toStore);
   } catch (e) {
@@ -398,6 +401,7 @@ function consumeToken() {
 }
 
 function queueRequest(fn, resolve, reject, username) {
+  if (!Array.isArray(tokenBucket.queue)) tokenBucket.queue = [];
   if (tokenBucket.queue.length >= TOKEN_BUCKET_CONFIG.maxQueueSize) {
     reject(new Error('Request queue full'));
     return;
@@ -412,6 +416,7 @@ function queueRequest(fn, resolve, reject, username) {
 }
 
 async function processQueue() {
+  if (!Array.isArray(tokenBucket.queue)) tokenBucket.queue = [];
   let processed = 0;
   while (tokenBucket.queue.length > 0 && canMakeRequest()) {
     const { fn, resolve, reject, username } = tokenBucket.queue.shift();
