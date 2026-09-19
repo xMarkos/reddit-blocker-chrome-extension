@@ -150,13 +150,20 @@
     processDebounceTimer = setTimeout(processVisiblePosts, 100);
   }
 
-  // Inject clickable author links on ALL reddit pages
+  // Inject clickable author links on post listings/detail (comments excluded:
+  // shreddit-comment already renders a native clickable author, ours was
+  // redundant and broke comment layout)
   function injectAuthorLinks() {
-    const posts = document.querySelectorAll('shreddit-post, shreddit-comment, shreddit-post-detail');
+    const posts = document.querySelectorAll('shreddit-post, shreddit-post-detail');
     let injected = 0;
     let skipped = 0;
 
     for (const el of posts) {
+      // Defensive: never touch comment trees even if selector broadens later
+      if (el.tagName === 'SHREDDIT-COMMENT' || el.closest('shreddit-comment')) {
+        skipped++;
+        continue;
+      }
       const author = el.getAttribute('author');
       if (!author || author === '[deleted]' || author === '[removed]') {
         skipped++;
@@ -230,7 +237,7 @@
         continue;
       }
 
-      // 3. No subreddit anchor found (comments, etc.) — try existing author link
+      // 3. No subreddit anchor found — try existing author link
       const existingLink = el.querySelector('a[href*="/user/"]');
       if (existingLink) {
         if (existingLink.getAttribute('href')?.includes(`/user/${author}/`)) {
