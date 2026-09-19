@@ -17,7 +17,7 @@ repost bots. Optional hard-block via Reddit API behind explicit opt-in.
 ## Key decisions (do not regress)
 
 1. `shreddit-post` + `author` attribute is the selector. Never key on Reddit CSS classes (they churn).
-2. All network (`/user/*/about.json`, GraphQL `UpdateRedditorBlockState` for hard-block) lives in the background SW with `credentials:include` (content-script same-origin fallback for the mutation). Content script never fetches cross-origin. Dead: `/api/info?names=` (HTML 404), REST `/api/block_user` (403).
+2. All network (`/user/*/about.json`, GraphQL `UpdateRedditorBlockState` for hard-block) lives in the background SW with `credentials:include` (SW-first confirmed working; content-script same-origin fallback kept). Content script never fetches cross-origin. Dead: `/api/info?names=` (HTML 404), REST `/api/block_user` (403).
 3. Scoring: total>=700k (1), velocity>=300/d over max(age,90d) (1), link-heavy (1), session repetition>=3 (1), generated username (0.5). Threshold >=3.
 4. NEVER-block short-circuit: age<7d, deleted/no-data, allowlisted, previously restored. No single-signal blocks.
 5. Modes: `watch` (highlight only, DEFAULT) → `soft` (auto-hide + Undo toast) → `hard` (soft + GraphQL `UpdateRedditorBlockState`, requires `hardBlockEnabled=false` by default). Kill-switch pauses on >20% restores/24h.
