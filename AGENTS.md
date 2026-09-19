@@ -8,7 +8,7 @@ repost bots. Optional hard-block via Reddit API behind explicit opt-in.
 
 - `extension/` — the extension itself (owned by fix-1 while building, do not edit concurrently)
   - `manifest.json` — MV3, `host_permissions: reddit.com`, content script on `/r/popular*`, SW background
-  - `background.js` — ONLY place that fetches Reddit; token bucket 8 req/min burst 4, queue in `chrome.storage.local`
+  - `background.js` — ONLY place that fetches Reddit; token bucket 30 req/min cap 6, 429 exponential backoff (Retry-After, max 5min, persisted), queue in `chrome.storage.local`
   - `content.js` — `MutationObserver` on `document.body`, reads `shreddit-post[author]`, batches unseen authors to background, collapses/highlights tiles
   - `popup.html/.js`, `options.html/.js`, `styles.css`
   - `README.md` — load-unpacked instructions

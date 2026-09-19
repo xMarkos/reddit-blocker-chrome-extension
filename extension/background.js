@@ -41,6 +41,10 @@ const TOKEN_BUCKET_CONFIG = {
   maxQueueSize: 200
 };
 
+// 429 backoff state (persisted in tokenBucket)
+let rateLimitedUntil = 0;
+let consecutive429 = 0;
+
 const CACHE_TTL = {
   users: 7 * 24 * 60 * 60 * 1000, // 7 days
   verdicts: 30 * 24 * 60 * 60 * 1000 // 30 days
@@ -86,6 +90,9 @@ async function init() {
 
     if (data[STORAGE_KEYS.TOKEN_BUCKET]) {
       tokenBucket = { ...TOKEN_BUCKET_CONFIG, ...data[STORAGE_KEYS.TOKEN_BUCKET] };
+      // Restore 429 backoff state
+      rateLimitedUntil = tokenBucket.rateLimitedUntil || 0;
+      consecutive429 = tokenBucket.consecutive429 || 0;
     }
 
     if (data[STORAGE_KEYS.ALLOWLIST]) {
@@ -148,7 +155,9 @@ async function loadCaches() {
 
 async function saveTokenBucket() {
   try {
-    await chrome.storage.local.set({ [STORAGE_KEYS.TOKEN_BUCKET]: tokenBucket });
+    // Persist 429 backoff state in tokenBucket
+    const toStore = { ...tokenBucket, rateLimitedUntil, consecutive429 };
+    await chrome.storage.local.set({ [STORAGE_KEYS.TOKEN_BUCKET]: toStore });
   } catch (e) {
     rlog('error', 'Save token bucket error:', e);
   }
@@ -171,6 +180,10 @@ function refillTokens() {
 
 function canMakeRequest() {
   refillTokens();
+  const now = Date.now();
+  if (now < rateLimitedUntil) {
+    return false; // 429 cooldown active
+  }
   return tokenBucket.tokens >= 1;
 }
 
@@ -219,10 +232,17 @@ async function rateLimitedFetch(url, options = {}) {
           credentials: 'include'
         });
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          const err = new Error(`HTTP ${response.status}: ${response.statusText}`);
+          err.status = response.status;
+          err.response = response;
+          throw err;
         }
         return response;
       } catch (e) {
+        if (!e.status) {
+          // Network error - no status available
+          e.status = 0;
+        }
         throw e;
       }
     };
@@ -231,6 +251,7 @@ async function rateLimitedFetch(url, options = {}) {
 }
 
 // Fetch single user via /user/{username}/about.json
+// Throws error with .status property on non-2xx
 async function fetchUserSingle(username) {
   const url = `https://www.reddit.com/user/${encodeURIComponent(username)}/about.json`;
   rlog('debug', 'fetchUserSingle', { url });
@@ -243,6 +264,7 @@ async function fetchUserSingle(username) {
 async function getUserData(usernames) {
   const results = {};
   const toFetch = [];
+  const failed = []; // usernames that hit 429/5xx and should be retried later
 
   for (const name of usernames) {
     const key = name.toLowerCase();
@@ -256,7 +278,7 @@ async function getUserData(usernames) {
 
   rlog('debug', 'getUserData', { total: usernames.length, cacheHits: usernames.length - toFetch.length, toFetch });
 
-  if (toFetch.length === 0) return results;
+  if (toFetch.length === 0) return { results, failed };
 
   const now = Date.now();
   const updates = {};
@@ -282,8 +304,7 @@ async function getUserData(usernames) {
     try {
       const user = await fetchUserSingle(name);
 
-      // Handle 404/deleted: response will be error thrown by rateLimitedFetch
-      // If we get here, user data exists
+      // 2xx success - user data exists
       const entry = {
         link: user.link_karma || 0,
         comment: user.comment_karma || 0,
@@ -297,24 +318,79 @@ async function getUserData(usernames) {
       results[name] = entry;
       updates[key] = entry;
       rlog('trace', 'User fetched', { username: name, link: entry.link, comment: entry.comment, created: entry.created, isSuspended: entry.isSuspended });
+      // Reset consecutive 429 on success
+      if (consecutive429 > 0) {
+        consecutive429 = 0;
+        saveTokenBucket();
+      }
     } catch (e) {
-      // 404 or other error -> deleted/suspended/no data
-      rlog('debug', 'User fetch failed (likely 404/deleted)', { username: name, error: e.message });
-      // Mark as no_data in cache to avoid retrying (short TTL via normal cache)
-      const entry = {
-        link: 0,
-        comment: 0,
-        created: 0,
-        isSuspended: true, // treat as suspended to short-circuit scoring
-        isEmployee: false,
-        isMod: false,
-        verified: false,
-        ts: now
-      };
-      results[name] = entry;
-      updates[key] = entry;
+      const status = e.status || 0;
+      // Branch on HTTP status
+      if (status === 404) {
+        // 404 -> deleted: cache as no_data/suspended, no retry
+        rlog('trace', 'User deleted (404)', { username: name });
+        const entry = {
+          link: 0,
+          comment: 0,
+          created: 0,
+          isSuspended: true,
+          isEmployee: false,
+          isMod: false,
+          verified: false,
+          ts: now
+        };
+        results[name] = entry;
+        updates[key] = entry;
+      } else if (status === 429) {
+        // 429 -> rate limited: NEVER cache as dead, requeue for later
+        rlog('warn', 'Rate limited (429), backing off', { username: name, status: 429 });
+        inflightUsernames.delete(key); // allow requeue
+        failed.push(name); // mark for retry
+
+        // Parse Retry-After header (seconds) if present
+        let retryAfterSec = 60;
+        if (e.response?.headers) {
+          const retryAfter = e.response.headers.get('Retry-After');
+          if (retryAfter) {
+            const parsed = parseInt(retryAfter, 10);
+            if (!isNaN(parsed) && parsed > 0) retryAfterSec = parsed;
+          }
+        }
+
+        // Exponential backoff: min(60s * 2^consecutive, 5min), but honor Retry-After
+        consecutive429++;
+        const backoffSec = Math.min(retryAfterSec, Math.min(60 * Math.pow(2, consecutive429 - 1), 5 * 60));
+        rateLimitedUntil = Date.now() + backoffSec * 1000;
+        // Drain tokens to 0 to stop new requests
+        tokenBucket.tokens = 0;
+        saveTokenBucket();
+
+        rlog('warn', '429 cooldown set', { username: name, consecutive429, cooldownSec: backoffSec, rateLimitedUntil });
+      } else if (status >= 500 || status === 0) {
+        // 5xx or network error -> retry once via requeue, no caching
+        rlog('warn', 'Fetch failed, will retry', { username: name, status, message: e.message });
+        inflightUsernames.delete(key); // allow requeue
+        failed.push(name); // mark for retry
+        // Don't cache, don't add to results - will be retried next batch
+      } else {
+        // Other status (e.g., 403) -> treat as no_data but don't retry aggressively
+        rlog('warn', 'Fetch failed with status', { username: name, status, message: e.message });
+        const entry = {
+          link: 0,
+          comment: 0,
+          created: 0,
+          isSuspended: true,
+          isEmployee: false,
+          isMod: false,
+          verified: false,
+          ts: now
+        };
+        results[name] = entry;
+        updates[key] = entry;
+      }
     } finally {
-      inflightUsernames.delete(key);
+      // Only keep in inflight if we successfully processed or cached as dead
+      // For 429/5xx, we already deleted from inflight above to allow requeue
     }
   }
 
@@ -323,7 +399,7 @@ async function getUserData(usernames) {
   }
   await saveUsersCache(updates);
 
-  return results;
+  return { results, failed }; // failed = usernames that hit 429/5xx and should be retried
 }
 
 async function saveUsersCache(updates) {
@@ -501,11 +577,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           rlog('info', 'CHECK_USERS received', { received: usernames.length, unique: uniqueUsernames.length, usernames: uniqueUsernames.slice(0, 10), feedRepetition });
 
           const results = {};
-          const userDataMap = await getUserData(uniqueUsernames);
+          const { results: userDataMap, failed } = await getUserData(uniqueUsernames);
+          const failedSet = new Set(failed.map(u => u.toLowerCase()));
           const now = Date.now();
 
           for (const username of uniqueUsernames) {
             const key = username.toLowerCase();
+
+            // Skip failed usernames (429/5xx) - will be retried on next CHECK_USERS
+            if (failedSet.has(key)) {
+              rlog('trace', 'Skipping failed username (429/5xx), will retry', { username });
+              // Do NOT increment checkedToday, do NOT cache verdict
+              continue;
+            }
 
             // 2. Cache-first: check verdictCache (already TTL-filtered at load, but double-check)
             const cachedVerdict = verdictCache.get(key);
