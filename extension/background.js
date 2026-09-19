@@ -651,7 +651,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     try {
       switch (message.type) {
         case 'CHECK_USERS': {
-          const { usernames, feedRepetition } = message;
+          const { usernames, feedRepetition, authorIds = {}, csrfToken = null } = message;
 
           // 1. Dedupe incoming usernames case-insensitively
           const seen = new Set();
