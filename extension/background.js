@@ -556,6 +556,39 @@ function isGraphQLRateLimited(data) {
   );
 }
 
+// Direct fetch for mutations — bypasses token bucket queue (lookup lane)
+// Only gate is mutation cooldown (mutationLimitedUntil). Returns response with .status/.response on error.
+async function mutationFetch(url, options = {}) {
+  const now = Date.now();
+  if (now < mutationLimitedUntil) {
+    const err = new Error('Mutation cooldown active');
+    err.status = 429;
+    err.retrySec = Math.ceil((mutationLimitedUntil - now) / 1000);
+    throw err;
+  }
+  rlog('trace', 'mutation direct fetch start', { url: url.replace(/https:\/\/[^/]+\//, ''), method: options.method || 'GET' });
+  try {
+    const response = await fetch(url, {
+      ...options,
+      credentials: 'include'
+    });
+    if (!response.ok) {
+      const err = new Error(`HTTP ${response.status}: ${response.statusText}`);
+      err.status = response.status;
+      err.response = response;
+      throw err;
+    }
+    rlog('trace', 'mutation direct fetch success', { status: response.status });
+    return response;
+  } catch (e) {
+    if (!e.status) {
+      e.status = 0;
+    }
+    rlog('trace', 'mutation direct fetch error', { status: e.status, message: e.message });
+    throw e;
+  }
+}
+
 // GraphQL block via /svc/shreddit/graphql
 // Tries SW fetch first; if 403 HTML (Origin mismatch), falls back to content script same-origin fetch
 async function blockUserGraphQL(username, redditorId) {
@@ -586,9 +619,9 @@ async function blockUserGraphQL(username, redditorId) {
 
   rlog('info', 'Attempting GraphQL block (SW)', { username, redditorId, hasCsrf: !!csrfToken });
 
-  // Try SW fetch first
+  // Try SW fetch first (direct mutation fetch, bypasses token bucket)
   try {
-    const response = await rateLimitedFetch(url, {
+    const response = await mutationFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -674,7 +707,7 @@ async function muteSubredditGraphQL(subredditId, csrfToken) {
   rlog('info', 'Attempting GraphQL mute subreddit (SW)', { subredditId, hasCsrf: !!csrfToken });
 
   try {
-    const response = await rateLimitedFetch(url, {
+    const response = await mutationFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -734,7 +767,7 @@ async function unmuteSubredditGraphQL(subredditId, csrfToken) {
   rlog('info', 'Attempting GraphQL unmute subreddit (SW)', { subredditId, hasCsrf: !!csrfToken });
 
   try {
-    const response = await rateLimitedFetch(url, {
+    const response = await mutationFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
