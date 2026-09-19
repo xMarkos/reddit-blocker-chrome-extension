@@ -201,12 +201,29 @@
         continue;
       }
 
-      // 2. Feed card (shreddit-post): NO slot="authorName" — insert AFTER subreddit link
-      // Structure: span[data-post-click-location="subreddit-link"] > faceplate-hovercard > a[data-testid="subreddit-name"]
-      // Resulting order: r/sub • u/user • time
-      const subredditAnchor = el.querySelector('a[data-testid="subreddit-name"]') ||
-                              el.querySelector('span[data-post-click-location="subreddit-link"] a');
-      if (subredditAnchor) {
+      // 2. Feed card (shreddit-post): NO slot="authorName" — insert AFTER subreddit link container
+      // Live DOM: span[data-post-click-location="subreddit-link"] contains faceplate-hovercard
+      //   (icon + r/sub) AND sibling rpl-hovercard (status icon, e.g. DumpsterFire).
+      // Correct order: sub name - hovercard(s) - • - user link - • - timestamp
+      // Fix: anchor on the WHOLE outer span container, insert after it (never between its children).
+      let insertAnchor = null;
+      let insertMethod = '';
+      const outerContainer = el.querySelector('span[data-post-click-location="subreddit-link"]');
+      if (outerContainer && outerContainer.parentNode) {
+        insertAnchor = outerContainer;
+        insertMethod = 'feed-insert-outer';
+      } else {
+        // Fallback: old inner behavior if outer container is absent
+        const subredditAnchor = el.querySelector('a[data-testid="subreddit-name"]') ||
+                                el.querySelector('span[data-post-click-location="subreddit-link"] a');
+        if (subredditAnchor) {
+          const hovercard = subredditAnchor.closest('faceplate-hovercard');
+          insertAnchor = hovercard || subredditAnchor;
+          insertMethod = 'feed-insert-inner';
+        }
+      }
+
+      if (insertAnchor && insertAnchor.parentNode) {
         // Create separator + link
         const sep = document.createElement('span');
         sep.className = 'rrg-author-sep';
@@ -221,19 +238,11 @@
         link.setAttribute('data-rrg-link', '1');
         link.textContent = displayText;
 
-        // Insert after the subreddit anchor (which is inside faceplate-hovercard)
-        // Find the faceplate-hovercard parent to insert after it, or just after the anchor
-        const hovercard = subredditAnchor.closest('faceplate-hovercard');
-        if (hovercard && hovercard.parentNode) {
-          hovercard.parentNode.insertBefore(sep, hovercard.nextSibling);
-          hovercard.parentNode.insertBefore(link, sep.nextSibling);
-        } else {
-          // Fallback: insert after the anchor itself
-          subredditAnchor.parentNode.insertBefore(sep, subredditAnchor.nextSibling);
-          subredditAnchor.parentNode.insertBefore(link, sep.nextSibling);
-        }
+        // Insert AFTER the anchor (outer container includes all hovercards/status icons)
+        insertAnchor.parentNode.insertBefore(sep, insertAnchor.nextSibling);
+        insertAnchor.parentNode.insertBefore(link, sep.nextSibling);
         injected++;
-        rlog('trace', 'injectAuthorLinks', { author, tagName: el.tagName, method: 'feed-insert' });
+        rlog('trace', 'injectAuthorLinks', { author, tagName: el.tagName, method: insertMethod });
         continue;
       }
 
@@ -408,9 +417,14 @@
 
   function removeExistingStyles(post) {
     post.classList.remove(CLASSES.HIGHLIGHT, CLASSES.COLLAPSED);
-    // Hover cards are appended to body; clean up any orphaned ones for this post
-    const existingTooltip = document.querySelector('.' + CLASSES.TOOLTIP);
-    if (existingTooltip) existingTooltip.remove();
+    // Hover cards are appended to body; clean up only cards for THIS post's username
+    const postData = processedPosts.get(post);
+    if (postData && postData.username) {
+      const stale = document.querySelectorAll('.' + CLASSES.TOOLTIP + '[data-rrg-username]');
+      stale.forEach(el => {
+        if (el.dataset.rrgUsername === postData.username) el.remove();
+      });
+    }
     const existingPlaceholder = post.querySelector(`.${CLASSES.COLLAPSED}-placeholder`);
     if (existingPlaceholder) existingPlaceholder.remove();
   }
@@ -420,115 +434,148 @@
   }
 
   function attachAuthorHoverCard(post, username, verdict) {
-    const anchor = post.querySelector('a.rrg-author-link');
-    if (!anchor) return;
+    try {
+      let showTimer = null;
+      let card = null;
+      let activeAnchor = null;
 
-    let showTimer = null;
-    let card = null;
+      function createCard() {
+        const el = document.createElement('div');
+        el.className = CLASSES.TOOLTIP;
+        el.setAttribute('role', 'tooltip');
+        el.dataset.rrgUsername = username;
 
-    function createCard() {
-      const el = document.createElement('div');
-      el.className = CLASSES.TOOLTIP;
-      el.setAttribute('role', 'tooltip');
+        const isMuted = verdict.verdict === 'allow';
+        if (isMuted) el.classList.add('rrg-tooltip--muted');
 
-      const isMuted = verdict.verdict === 'allow';
-      if (isMuted) el.classList.add('rrg-tooltip--muted');
+        // Username — textContent only, never innerHTML
+        const hdr = document.createElement('div');
+        hdr.className = 'rrg-tooltip-header';
+        hdr.textContent = username;
+        el.appendChild(hdr);
 
-      // Username — textContent only, never innerHTML
-      const hdr = document.createElement('div');
-      hdr.className = 'rrg-tooltip-header';
-      hdr.textContent = username;
-      el.appendChild(hdr);
+        // Score vs threshold
+        const threshold = settings?.thresholds?.blockThreshold || 3;
+        const score = verdict.score != null ? verdict.score : 0;
+        const scoreRow = document.createElement('div');
+        scoreRow.className = 'rrg-tooltip-score';
+        scoreRow.textContent = 'Score ' + score + ' / ' + threshold;
+        el.appendChild(scoreRow);
 
-      // Score vs threshold
-      const threshold = settings?.thresholds?.blockThreshold || 3;
-      const score = verdict.score != null ? verdict.score : 0;
-      const scoreRow = document.createElement('div');
-      scoreRow.className = 'rrg-tooltip-score';
-      scoreRow.textContent = 'Score ' + score + ' / ' + threshold;
-      el.appendChild(scoreRow);
-
-      // Signals
-      const SIGNAL_LABELS = {
-        high_karma: 'High total karma',
-        high_velocity: 'High karma velocity',
-        link_heavy: 'Link-heavy poster',
-        feed_repetition: 'Repeated in feed',
-        generated_username: 'Generated username pattern',
-        allowlisted: 'Allowlisted',
-        no_data: 'No user data available',
-        suspended: 'Suspended account',
-        age_lt_7d: 'Account under 7 days old'
-      };
-      const signals = verdict.signals || [];
-      if (signals.length > 0) {
-        const ul = document.createElement('ul');
-        ul.className = 'rrg-tooltip-signals';
-        for (const sig of signals) {
-          const li = document.createElement('li');
-          li.textContent = SIGNAL_LABELS[sig] || sig;
-          if (!isMuted) li.classList.add('rrg-signal--fired');
-          ul.appendChild(li);
+        // Signals
+        const SIGNAL_LABELS = {
+          high_karma: 'High total karma',
+          high_velocity: 'High karma velocity',
+          link_heavy: 'Link-heavy poster',
+          feed_repetition: 'Repeated in feed',
+          generated_username: 'Generated username pattern',
+          allowlisted: 'Allowlisted',
+          no_data: 'No user data available',
+          suspended: 'Suspended account',
+          age_lt_7d: 'Account under 7 days old'
+        };
+        const signals = verdict.signals || [];
+        if (signals.length > 0) {
+          const ul = document.createElement('ul');
+          ul.className = 'rrg-tooltip-signals';
+          for (const sig of signals) {
+            const li = document.createElement('li');
+            li.textContent = SIGNAL_LABELS[sig] || sig;
+            if (!isMuted) li.classList.add('rrg-signal--fired');
+            ul.appendChild(li);
+          }
+          el.appendChild(ul);
+        } else if (isMuted) {
+          const none = document.createElement('div');
+          none.className = 'rrg-tooltip-none';
+          none.textContent = 'No signals fired';
+          el.appendChild(none);
         }
-        el.appendChild(ul);
-      } else if (isMuted) {
-        const none = document.createElement('div');
-        none.className = 'rrg-tooltip-none';
-        none.textContent = 'No signals fired';
-        el.appendChild(none);
+
+        // Mode
+        const modeRow = document.createElement('div');
+        modeRow.className = 'rrg-tooltip-mode';
+        modeRow.textContent = 'Mode: ' + currentMode;
+        el.appendChild(modeRow);
+
+        return el;
       }
 
-      // Mode
-      const modeRow = document.createElement('div');
-      modeRow.className = 'rrg-tooltip-mode';
-      modeRow.textContent = 'Mode: ' + currentMode;
-      el.appendChild(modeRow);
-
-      return el;
-    }
-
-    function positionCard() {
-      if (!card) return;
-      const r = anchor.getBoundingClientRect();
-      let top = r.bottom + 6;
-      let left = r.left;
-      // Clamp to viewport
-      const cw = window.innerWidth;
-      const ch = window.innerHeight;
-      if (left + 300 > cw) left = cw - 308;
-      if (left < 4) left = 4;
-      // If card would overflow bottom, flip above
-      if (top + 220 > ch) top = r.top - 6;
-      card.style.top = top + 'px';
-      card.style.left = left + 'px';
-    }
-
-    anchor.addEventListener('mouseenter', () => {
-      clearTimeout(showTimer);
-      showTimer = setTimeout(() => {
-        if (card) card.remove();
-        card = createCard();
-        document.body.appendChild(card);
-        positionCard();
-        requestAnimationFrame(() => { card.style.opacity = '1'; card.style.visibility = 'visible'; });
-      }, 200);
-    });
-
-    anchor.addEventListener('mouseleave', () => {
-      clearTimeout(showTimer);
-      if (card) {
-        card.style.opacity = '0';
-        card.style.visibility = 'hidden';
-        const ref = card;
-        setTimeout(() => { if (ref.parentNode) ref.remove(); }, 200);
-        card = null;
+      function positionCard(anchorEl) {
+        if (!card || !anchorEl) return;
+        const r = anchorEl.getBoundingClientRect();
+        rlog('trace', 'hoverCard positionCard', { username, rect: { top: r.top, right: r.right, bottom: r.bottom, left: r.left, width: r.width, height: r.height } });
+        let top = r.bottom + 6;
+        let left = r.left;
+        // Clamp to viewport
+        const cw = window.innerWidth;
+        const ch = window.innerHeight;
+        if (left + 300 > cw) left = cw - 308;
+        if (left < 4) left = 4;
+        // If card would overflow bottom, flip above
+        if (top + 220 > ch) top = r.top - 6;
+        card.style.top = top + 'px';
+        card.style.left = left + 'px';
+        rlog('trace', 'hoverCard positioned', { username, top: card.style.top, left: card.style.left });
       }
-    });
 
-    // Reposition on scroll while visible
-    anchor.closest('shreddit-post, shreddit-post-detail')?.addEventListener('scroll', () => {
-      if (card && card.style.visibility === 'visible') positionCard();
-    }, { passive: true });
+      function showForAnchor(anchorEl) {
+        if (anchorEl === activeAnchor) return;
+        activeAnchor = anchorEl;
+        clearTimeout(showTimer);
+        rlog('trace', 'hoverCard showForAnchor', { username, anchorTag: anchorEl.tagName, anchorText: anchorEl.textContent });
+        showTimer = setTimeout(() => {
+          if (card) card.remove();
+          card = createCard();
+          document.body.appendChild(card);
+          positionCard(anchorEl);
+          // Use class toggle — CSS .rrg-tooltip--visible has opacity:1 !important
+          card.classList.add('rrg-tooltip--visible');
+          rlog('trace', 'hoverCard shown', { username, top: card.style.top, left: card.style.left });
+        }, 200);
+      }
+
+      function hideCard() {
+        activeAnchor = null;
+        clearTimeout(showTimer);
+        if (card) {
+          rlog('trace', 'hoverCard hiding', { username });
+          card.classList.remove('rrg-tooltip--visible');
+          const ref = card;
+          setTimeout(() => { if (ref.parentNode) ref.remove(); }, 200);
+          card = null;
+        }
+      }
+
+      // Delegate via mouseover/mouseout on post (survives React re-render replacing the link)
+      post.addEventListener('mouseover', (e) => {
+        const link = e.target.closest('a.rrg-author-link');
+        if (link) {
+          rlog('trace', 'hoverCard mouseover', { username, linkText: link.textContent });
+          showForAnchor(link);
+        }
+      });
+
+      post.addEventListener('mouseout', (e) => {
+        const related = e.relatedTarget;
+        // Hide if: left the window, left the post, or moved to a non-link area
+        if (!related || !post.contains(related) || !related.closest('a.rrg-author-link')) {
+          hideCard();
+        }
+      });
+
+      // Reposition on scroll while visible
+      post.addEventListener('scroll', () => {
+        if (card && card.classList.contains('rrg-tooltip--visible')) {
+          const anchorEl = post.querySelector('a.rrg-author-link');
+          if (anchorEl) positionCard(anchorEl);
+        }
+      }, { passive: true });
+
+      rlog('trace', 'attachAuthorHoverCard: delegated listeners attached', { username, postTag: post.tagName, verdict: verdict.verdict, score: verdict.score, signals: verdict.signals });
+    } catch (e) {
+      rlog('error', 'attachAuthorHoverCard: exception during setup', { username, error: e.message, stack: e.stack });
+    }
   }
 
   function collapsePost(post, username, verdict) {

@@ -31,6 +31,11 @@ shreddit-comment.rrg-highlight {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
 }
 
+.rrg-tooltip.rrg-tooltip--visible {
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
 .rrg-tooltip--muted {
   box-shadow: 0 4px 12px rgba(0,0,0,0.25), 0 0 0 1px rgba(136,136,136,0.25) !important;
 }
