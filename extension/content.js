@@ -169,48 +169,43 @@
         continue;
       }
 
-      // Find the author name display element
-      let target = null;
-      let method = '';
-
-      // 1. Try slot="authorName" (new Reddit faceplate)
-      const slotEl = el.querySelector('[slot="authorName"]');
-      if (slotEl) {
-        target = slotEl;
-        method = 'slot';
-      } else {
-        // 2. Try existing author link
-        const existingLink = el.querySelector('a[href*="/user/"]');
-        if (existingLink) {
-          target = existingLink;
-          method = 'existing-link';
-        } else {
-          // 3. Fallback: find header area
-          const header = el.querySelector('faceplate-hovercard, [slot="authorName"], .author, [data-author]');
-          if (header) {
-            target = header;
-            method = 'header';
-          }
-        }
-      }
-
-      if (!target) {
-        rlog('trace', 'injectAuthorLinks: no target found', { author, tagName: el.tagName });
-        skipped++;
-        continue;
-      }
-
       const href = `https://www.reddit.com/user/${encodeURIComponent(author)}/`;
       const displayText = `u/${author}`;
 
-      if (target.tagName === 'A' && target.getAttribute('href')?.includes(`/user/${author}/`)) {
-        // Already a correct link, just add marker
-        target.classList.add(CLASSES.AUTHOR_LINK);
-        target.setAttribute('data-rrg-link', '1');
-        target.textContent = displayText; // ensure u/ prefix
-        method = 'enhanced-existing';
-      } else {
-        // Create new link
+      // 1. Post detail / comments pages: slot="authorName" exists — enhance in place
+      const slotEl = el.querySelector('[slot="authorName"]');
+      if (slotEl) {
+        if (slotEl.tagName === 'A' && slotEl.getAttribute('href')?.includes(`/user/${author}/`)) {
+          slotEl.classList.add(CLASSES.AUTHOR_LINK);
+          slotEl.setAttribute('data-rrg-link', '1');
+          slotEl.textContent = displayText;
+        } else {
+          const link = document.createElement('a');
+          link.className = CLASSES.AUTHOR_LINK;
+          link.href = href;
+          link.target = '_self';
+          link.rel = 'noopener';
+          link.setAttribute('data-rrg-link', '1');
+          link.textContent = displayText;
+          slotEl.replaceWith(link);
+        }
+        injected++;
+        rlog('trace', 'injectAuthorLinks', { author, tagName: el.tagName, method: 'slot-enhance' });
+        continue;
+      }
+
+      // 2. Feed card (shreddit-post): NO slot="authorName" — insert AFTER subreddit link
+      // Structure: span[data-post-click-location="subreddit-link"] > faceplate-hovercard > a[data-testid="subreddit-name"]
+      // Resulting order: r/sub • u/user • time
+      const subredditAnchor = el.querySelector('a[data-testid="subreddit-name"]') ||
+                              el.querySelector('span[data-post-click-location="subreddit-link"] a');
+      if (subredditAnchor) {
+        // Create separator + link
+        const sep = document.createElement('span');
+        sep.className = 'rrg-author-sep';
+        sep.setAttribute('data-rrg-link', '1');
+        sep.textContent = '•';
+
         const link = document.createElement('a');
         link.className = CLASSES.AUTHOR_LINK;
         link.href = href;
@@ -219,23 +214,47 @@
         link.setAttribute('data-rrg-link', '1');
         link.textContent = displayText;
 
-        if (target.tagName === 'A') {
-          // Replace existing link
-          target.replaceWith(link);
-          method = 'replace';
-        } else if (target.parentNode) {
-          // Replace text node or element content
-          target.replaceWith(link);
-          method = 'replace';
+        // Insert after the subreddit anchor (which is inside faceplate-hovercard)
+        // Find the faceplate-hovercard parent to insert after it, or just after the anchor
+        const hovercard = subredditAnchor.closest('faceplate-hovercard');
+        if (hovercard && hovercard.parentNode) {
+          hovercard.parentNode.insertBefore(sep, hovercard.nextSibling);
+          hovercard.parentNode.insertBefore(link, sep.nextSibling);
         } else {
-          // Append as fallback
-          el.appendChild(link);
-          method = 'append';
+          // Fallback: insert after the anchor itself
+          subredditAnchor.parentNode.insertBefore(sep, subredditAnchor.nextSibling);
+          subredditAnchor.parentNode.insertBefore(link, sep.nextSibling);
         }
+        injected++;
+        rlog('trace', 'injectAuthorLinks', { author, tagName: el.tagName, method: 'feed-insert' });
+        continue;
       }
 
-      injected++;
-      rlog('trace', 'injectAuthorLinks', { author, tagName: el.tagName, method });
+      // 3. No subreddit anchor found (comments, etc.) — try existing author link
+      const existingLink = el.querySelector('a[href*="/user/"]');
+      if (existingLink) {
+        if (existingLink.getAttribute('href')?.includes(`/user/${author}/`)) {
+          existingLink.classList.add(CLASSES.AUTHOR_LINK);
+          existingLink.setAttribute('data-rrg-link', '1');
+          existingLink.textContent = displayText;
+        } else {
+          const link = document.createElement('a');
+          link.className = CLASSES.AUTHOR_LINK;
+          link.href = href;
+          link.target = '_self';
+          link.rel = 'noopener';
+          link.setAttribute('data-rrg-link', '1');
+          link.textContent = displayText;
+          existingLink.replaceWith(link);
+        }
+        injected++;
+        rlog('trace', 'injectAuthorLinks', { author, tagName: el.tagName, method: 'enhanced-existing' });
+        continue;
+      }
+
+      // 4. No anchor at all — skip (don't destroy anything)
+      rlog('trace', 'injectAuthorLinks: no anchor found', { author, tagName: el.tagName, method: 'skipped-no-anchor' });
+      skipped++;
     }
 
     if (injected > 0) {

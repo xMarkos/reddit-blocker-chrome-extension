@@ -272,11 +272,17 @@ shreddit-comment.rrg-highlight:not(:hover) {
   text-decoration: underline !important;
 }
 
-/* Comment variant inherits comment metadata size */
-shreddit-comment .rrg-author-link {
+/* Separator between subreddit and author (feed cards) — matches Reddit's .created-separator */
+.rrg-author-sep {
+  display: inline-block !important;
+  color: var(--rpb-neutral-50, #878a8c) !important;
+  margin: 0 4px !important;
   font-size: inherit !important;
+  line-height: inherit !important;
 }
 
+/* Comment variant inherits comment metadata size */
+shreddit-comment .rrg-author-link,
 shreddit-post-detail .rrg-author-link {
   font-size: inherit !important;
 }
