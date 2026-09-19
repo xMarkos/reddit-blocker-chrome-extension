@@ -1,0 +1,649 @@
+// Background service worker for Reddit Repost Guard
+// Handles all network requests, rate limiting, caching, and blocking
+
+const STORAGE_KEYS = {
+  USERS: 'users',
+  VERDICTS: 'verdicts',
+  BLOCKLOG: 'blocklog',
+  ALLOWLIST: 'allowlist',
+  SETTINGS: 'settings',
+  STATS: 'stats',
+  TOKEN_BUCKET: 'tokenBucket'
+};
+
+const LOG_LEVELS = { error: 0, info: 1, debug: 2, trace: 3 };
+
+const DEFAULT_SETTINGS = {
+  mode: 'watch',
+  thresholds: {
+    minKarma: 700000,
+    velocityPerDay: 300,
+    linkHeavyRatio: 3,
+    linkHeavyMin: 150000,
+    feedRepetition: 3,
+    usernamePatternWeight: 0.5,
+    blockThreshold: 3
+  },
+  hardBlockEnabled: false,
+  paused: false,
+  logLevel: 'info'
+};
+
+// Token bucket config:
+// - capacity 6: burst up to 6 instant requests
+// - refillRate 30/min (0.5/sec): sustained ~1 request per 2 seconds
+// - maxQueueSize 200: allow queueing during scroll bursts
+// Rationale: anonymous ~10/min historic, logged-in (credentials:include) ~60/min,
+// 30/min is a safe middle that won't trigger rate limits
+const TOKEN_BUCKET_CONFIG = {
+  capacity: 6,
+  refillRate: 30 / 60, // 30 per minute = 0.5/sec
+  maxQueueSize: 200
+};
+
+const CACHE_TTL = {
+  users: 7 * 24 * 60 * 60 * 1000, // 7 days
+  verdicts: 30 * 24 * 60 * 60 * 1000 // 30 days
+};
+
+const BLOCKLOG_MAX = 500;
+
+let tokenBucket = {
+  tokens: TOKEN_BUCKET_CONFIG.capacity,
+  lastRefill: Date.now(),
+  queue: []
+};
+
+// Inflight dedupe: track usernames currently being fetched or queued
+const inflightUsernames = new Set();
+
+let userCache = new Map();
+let verdictCache = new Map();
+let allowlistCache = new Set();
+let settingsCache = { ...DEFAULT_SETTINGS };
+let statsCache = { checkedToday: 0, date: new Date().toISOString().split('T')[0], hiddenToday: 0 };
+
+function rlog(level, ...args) {
+  const currentLevel = LOG_LEVELS[settingsCache.logLevel] ?? LOG_LEVELS.info;
+  if (LOG_LEVELS[level] <= currentLevel) {
+    const prefix = `[RRG][background:${level}]`;
+    if (level === 'error') {
+      console.error(prefix, ...args);
+    } else {
+      console.log(prefix, ...args);
+    }
+  }
+}
+
+async function init() {
+  try {
+    const data = await chrome.storage.local.get([
+      STORAGE_KEYS.TOKEN_BUCKET,
+      STORAGE_KEYS.ALLOWLIST,
+      STORAGE_KEYS.SETTINGS,
+      STORAGE_KEYS.STATS
+    ]);
+
+    if (data[STORAGE_KEYS.TOKEN_BUCKET]) {
+      tokenBucket = { ...TOKEN_BUCKET_CONFIG, ...data[STORAGE_KEYS.TOKEN_BUCKET] };
+    }
+
+    if (data[STORAGE_KEYS.ALLOWLIST]) {
+      allowlistCache = new Set(data[STORAGE_KEYS.ALLOWLIST]);
+    }
+
+    if (data[STORAGE_KEYS.SETTINGS]) {
+      settingsCache = { ...DEFAULT_SETTINGS, ...data[STORAGE_KEYS.SETTINGS] };
+    }
+
+    if (data[STORAGE_KEYS.STATS]) {
+      statsCache = { ...statsCache, ...data[STORAGE_KEYS.STATS] };
+      const today = new Date().toISOString().split('T')[0];
+      if (statsCache.date !== today) {
+        statsCache = { checkedToday: 0, date: today, hiddenToday: 0 };
+        await saveStats();
+      }
+    }
+
+    await loadCaches();
+
+    setInterval(() => {
+      refillTokens();
+      processQueue();
+    }, 1000);
+
+    processQueue();
+
+    rlog('info', 'Background initialized', { mode: settingsCache.mode, logLevel: settingsCache.logLevel, throttle: { capacity: TOKEN_BUCKET_CONFIG.capacity, refillPerMin: TOKEN_BUCKET_CONFIG.refillRate * 60 } });
+  } catch (e) {
+    rlog('error', 'Init error:', e);
+  }
+}
+
+async function loadCaches() {
+  try {
+    const data = await chrome.storage.local.get([STORAGE_KEYS.USERS, STORAGE_KEYS.VERDICTS]);
+    const now = Date.now();
+
+    if (data[STORAGE_KEYS.USERS]) {
+      for (const [name, entry] of Object.entries(data[STORAGE_KEYS.USERS])) {
+        if (now - entry.ts < CACHE_TTL.users) {
+          userCache.set(name.toLowerCase(), entry);
+        }
+      }
+    }
+
+    if (data[STORAGE_KEYS.VERDICTS]) {
+      for (const [name, entry] of Object.entries(data[STORAGE_KEYS.VERDICTS])) {
+        if (now - entry.ts < CACHE_TTL.verdicts) {
+          verdictCache.set(name.toLowerCase(), entry);
+        }
+      }
+    }
+    rlog('debug', 'Caches loaded', { users: userCache.size, verdicts: verdictCache.size });
+  } catch (e) {
+    rlog('error', 'Load caches error:', e);
+  }
+}
+
+async function saveTokenBucket() {
+  try {
+    await chrome.storage.local.set({ [STORAGE_KEYS.TOKEN_BUCKET]: tokenBucket });
+  } catch (e) {
+    rlog('error', 'Save token bucket error:', e);
+  }
+}
+
+function refillTokens() {
+  const now = Date.now();
+  const elapsed = (now - tokenBucket.lastRefill) / 1000;
+  const newTokens = Math.min(
+    TOKEN_BUCKET_CONFIG.capacity,
+    tokenBucket.tokens + elapsed * TOKEN_BUCKET_CONFIG.refillRate
+  );
+  if (newTokens !== tokenBucket.tokens) {
+    rlog('trace', 'Token refill', { elapsed: elapsed.toFixed(2), oldTokens: tokenBucket.tokens.toFixed(2), newTokens: newTokens.toFixed(2), queueLen: tokenBucket.queue.length });
+  }
+  tokenBucket.tokens = newTokens;
+  tokenBucket.lastRefill = now;
+  saveTokenBucket();
+}
+
+function canMakeRequest() {
+  refillTokens();
+  return tokenBucket.tokens >= 1;
+}
+
+function consumeToken() {
+  tokenBucket.tokens = Math.max(0, tokenBucket.tokens - 1);
+  saveTokenBucket();
+}
+
+function queueRequest(fn, resolve, reject, username) {
+  if (tokenBucket.queue.length >= TOKEN_BUCKET_CONFIG.maxQueueSize) {
+    reject(new Error('Request queue full'));
+    return;
+  }
+  tokenBucket.queue.push({ fn, resolve, reject, username });
+  rlog('trace', 'Request queued', { queueLen: tokenBucket.queue.length, tokens: tokenBucket.tokens.toFixed(2), username });
+  saveTokenBucket();
+  processQueue();
+}
+
+async function processQueue() {
+  let processed = 0;
+  while (tokenBucket.queue.length > 0 && canMakeRequest()) {
+    const { fn, resolve, reject, username } = tokenBucket.queue.shift();
+    if (username) inflightUsernames.delete(username);
+    consumeToken();
+    processed++;
+    try {
+      const result = await fn();
+      resolve(result);
+    } catch (e) {
+      reject(e);
+    }
+  }
+  if (processed > 0) {
+    rlog('trace', 'Queue drained', { processed, remaining: tokenBucket.queue.length, tokens: tokenBucket.tokens.toFixed(2) });
+  }
+  saveTokenBucket();
+}
+
+async function rateLimitedFetch(url, options = {}) {
+  return new Promise((resolve, reject) => {
+    const execute = async () => {
+      try {
+        const response = await fetch(url, {
+          ...options,
+          credentials: 'include'
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        return response;
+      } catch (e) {
+        throw e;
+      }
+    };
+    queueRequest(execute, resolve, reject);
+  });
+}
+
+// Fetch single user via /user/{username}/about.json
+async function fetchUserSingle(username) {
+  const url = `https://www.reddit.com/user/${encodeURIComponent(username)}/about.json`;
+  rlog('debug', 'fetchUserSingle', { url });
+  const response = await rateLimitedFetch(url);
+  const data = await response.json();
+  // about.json wraps in {data: {...}} but be tolerant
+  return data.data ?? data;
+}
+
+async function getUserData(usernames) {
+  const results = {};
+  const toFetch = [];
+
+  for (const name of usernames) {
+    const key = name.toLowerCase();
+    const cached = userCache.get(key);
+    if (cached) {
+      results[name] = cached;
+    } else {
+      toFetch.push(name);
+    }
+  }
+
+  rlog('debug', 'getUserData', { total: usernames.length, cacheHits: usernames.length - toFetch.length, toFetch });
+
+  if (toFetch.length === 0) return results;
+
+  const now = Date.now();
+  const updates = {};
+
+  for (const name of toFetch) {
+    const key = name.toLowerCase();
+
+    // Dedupe: skip if already inflight (in queue or currently fetching)
+    if (inflightUsernames.has(key)) {
+      rlog('trace', 'Coalesced duplicate request', { username: name });
+      continue;
+    }
+
+    // Also check queue for same username
+    const alreadyQueued = tokenBucket.queue.some(item => item.username?.toLowerCase() === key);
+    if (alreadyQueued) {
+      rlog('trace', 'Coalesced duplicate in queue', { username: name });
+      continue;
+    }
+
+    inflightUsernames.add(key);
+
+    try {
+      const user = await fetchUserSingle(name);
+
+      // Handle 404/deleted: response will be error thrown by rateLimitedFetch
+      // If we get here, user data exists
+      const entry = {
+        link: user.link_karma || 0,
+        comment: user.comment_karma || 0,
+        created: user.created_utc || 0,
+        isSuspended: user.is_suspended || false,
+        isEmployee: user.is_employee || false,
+        isMod: user.is_mod || false,
+        verified: user.verified || false,
+        ts: now
+      };
+      results[name] = entry;
+      updates[key] = entry;
+      rlog('trace', 'User fetched', { username: name, link: entry.link, comment: entry.comment, created: entry.created, isSuspended: entry.isSuspended });
+    } catch (e) {
+      // 404 or other error -> deleted/suspended/no data
+      rlog('debug', 'User fetch failed (likely 404/deleted)', { username: name, error: e.message });
+      // Mark as no_data in cache to avoid retrying (short TTL via normal cache)
+      const entry = {
+        link: 0,
+        comment: 0,
+        created: 0,
+        isSuspended: true, // treat as suspended to short-circuit scoring
+        isEmployee: false,
+        isMod: false,
+        verified: false,
+        ts: now
+      };
+      results[name] = entry;
+      updates[key] = entry;
+    } finally {
+      inflightUsernames.delete(key);
+    }
+  }
+
+  for (const [key, value] of Object.entries(updates)) {
+    userCache.set(key, value);
+  }
+  await saveUsersCache(updates);
+
+  return results;
+}
+
+async function saveUsersCache(updates) {
+  try {
+    const data = await chrome.storage.local.get([STORAGE_KEYS.USERS]);
+    const existing = data[STORAGE_KEYS.USERS] || {};
+    const merged = { ...existing, ...updates };
+    await chrome.storage.local.set({ [STORAGE_KEYS.USERS]: merged });
+  } catch (e) {
+    rlog('error', 'Save users cache error:', e);
+  }
+}
+
+async function saveVerdictCache(updates) {
+  try {
+    const data = await chrome.storage.local.get([STORAGE_KEYS.VERDICTS]);
+    const existing = data[STORAGE_KEYS.VERDICTS] || {};
+    const merged = { ...existing, ...updates };
+    await chrome.storage.local.set({ [STORAGE_KEYS.VERDICTS]: merged });
+  } catch (e) {
+    rlog('error', 'Save verdicts cache error:', e);
+  }
+}
+
+function scoreUser(userData, feedRepetitionCount = 0) {
+  const signals = [];
+  let score = 0;
+
+  const { link, comment, created, isSuspended } = userData;
+  const totalKarma = link + comment;
+  const ageDays = Math.max(1, (Date.now() / 1000 - created) / 86400);
+
+  if (ageDays < 7) {
+    return { score: 0, signals: ['age_lt_7d'], allow: true };
+  }
+
+  if (isSuspended || totalKarma === 0) {
+    return { score: 0, signals: isSuspended ? ['suspended'] : ['no_data'], allow: true };
+  }
+
+  if (totalKarma >= settingsCache.thresholds.minKarma) {
+    score += 1;
+    signals.push('high_karma');
+  }
+
+  const velocityDenominator = Math.max(ageDays, 90);
+  const velocity = totalKarma / velocityDenominator;
+  if (velocity >= settingsCache.thresholds.velocityPerDay) {
+    score += 1;
+    signals.push('high_velocity');
+  }
+
+  if (link >= settingsCache.thresholds.linkHeavyRatio * comment && link >= settingsCache.thresholds.linkHeavyMin) {
+    score += 1;
+    signals.push('link_heavy');
+  }
+
+  if (feedRepetitionCount >= settingsCache.thresholds.feedRepetition) {
+    score += 1;
+    signals.push('feed_repetition');
+  }
+
+  const username = userData.username || '';
+  if (/^[A-Za-z]+[_\d]{2,}$/.test(username)) {
+    score += 0.5;
+    signals.push('generated_username');
+  }
+
+  return { score, signals, allow: false };
+}
+
+async function shouldSkipUser(username) {
+  const key = username.toLowerCase();
+
+  if (allowlistCache.has(key)) return true;
+
+  const verdict = verdictCache.get(key);
+  if (verdict && verdict.verdict === 'restored') return true;
+
+  return false;
+}
+
+async function blockUser(username) {
+  const url = 'https://www.reddit.com/api/block_user';
+  const body = new URLSearchParams({ name: username });
+  rlog('info', 'Blocking user via API', { username });
+  const response = await rateLimitedFetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString()
+  });
+  return response.ok;
+}
+
+async function logAction(username, signals, mode, verdict) {
+  try {
+    const data = await chrome.storage.local.get([STORAGE_KEYS.BLOCKLOG]);
+    let log = data[STORAGE_KEYS.BLOCKLOG] || [];
+
+    log.unshift({ user: username, signals, mode, verdict, timestamp: Date.now() });
+
+    if (log.length > BLOCKLOG_MAX) log = log.slice(0, BLOCKLOG_MAX);
+
+    await chrome.storage.local.set({ [STORAGE_KEYS.BLOCKLOG]: log });
+
+    statsCache.hiddenToday++;
+    await saveStats();
+
+    await checkKillSwitch(log);
+  } catch (e) {
+    rlog('error', 'Log action error:', e);
+  }
+}
+
+async function checkKillSwitch(log) {
+  const now = Date.now();
+  const dayAgo = now - 24 * 60 * 60 * 1000;
+
+  const recentActions = log.filter(entry => entry.timestamp > dayAgo);
+  const restores = recentActions.filter(entry => entry.verdict === 'restored').length;
+
+  if (recentActions.length > 0 && restores / recentActions.length > 0.2) {
+    settingsCache.paused = true;
+    await saveSettings();
+    await chrome.action.setBadgeText({ text: 'PAUSED' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#ff0000' });
+    rlog('warn', 'Kill-switch activated: >20% restores in 24h', { recentActions: recentActions.length, restores });
+  }
+}
+
+async function saveSettings() {
+  try {
+    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: settingsCache });
+  } catch (e) {
+    rlog('error', 'Save settings error:', e);
+  }
+}
+
+async function saveStats() {
+  try {
+    await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: statsCache });
+  } catch (e) {
+    rlog('error', 'Save stats error:', e);
+  }
+}
+
+async function saveAllowlist() {
+  try {
+    await chrome.storage.local.set({ [STORAGE_KEYS.ALLOWLIST]: Array.from(allowlistCache) });
+  } catch (e) {
+    rlog('error', 'Save allowlist error:', e);
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  (async () => {
+    try {
+      switch (message.type) {
+        case 'CHECK_USERS': {
+          const { usernames, feedRepetition } = message;
+          rlog('info', 'CHECK_USERS received', { count: usernames.length, usernames: usernames.slice(0, 10), feedRepetition });
+          const results = {};
+
+          const userDataMap = await getUserData(usernames);
+
+          for (const username of usernames) {
+            if (await shouldSkipUser(username)) {
+              results[username] = { verdict: 'allow', signals: ['allowlisted'], score: 0 };
+              rlog('trace', 'User skipped (allowlisted/restored)', { username });
+              continue;
+            }
+
+            const data = userDataMap[username];
+
+            if (!data) {
+              results[username] = { verdict: 'allow', signals: ['no_data'], score: 0 };
+              rlog('trace', 'User skipped (no data)', { username });
+              continue;
+            }
+
+            data.username = username;
+            const { score, signals, allow } = scoreUser(data, feedRepetition[username] || 0);
+
+            let verdict = 'allow';
+            if (!allow && score >= settingsCache.thresholds.blockThreshold) {
+              if (settingsCache.mode === 'watch') {
+                verdict = 'watch';
+              } else if (settingsCache.mode === 'soft') {
+                verdict = 'soft';
+              } else if (settingsCache.mode === 'hard' && settingsCache.hardBlockEnabled) {
+                verdict = 'hard';
+                await blockUser(username);
+              } else {
+                verdict = 'soft';
+              }
+            }
+
+            const verdictEntry = { verdict, signals, score, ts: Date.now() };
+            verdictCache.set(username.toLowerCase(), verdictEntry);
+            await saveVerdictCache({ [username.toLowerCase()]: verdictEntry });
+
+            await logAction(username, signals, settingsCache.mode, verdict);
+            results[username] = verdictEntry;
+
+            statsCache.checkedToday++;
+
+            rlog('trace', 'User scored', { username, totalKarma: data.link + data.comment, ageDays: Math.max(1, Math.floor((Date.now() / 1000 - data.created) / 86400)), velocity: ((data.link + data.comment) / Math.max(90, (Date.now() / 1000 - data.created) / 86400)).toFixed(1), signals, score, verdict });
+          }
+
+          await saveStats();
+          sendResponse({ results });
+          break;
+        }
+
+        case 'GET_SETTINGS': {
+          sendResponse({ settings: settingsCache, stats: statsCache });
+          break;
+        }
+
+        case 'UPDATE_SETTINGS': {
+          settingsCache = { ...settingsCache, ...message.settings };
+          await saveSettings();
+          rlog('info', 'Settings updated', message.settings);
+          sendResponse({ success: true });
+          break;
+        }
+
+        case 'GET_ALLOWLIST': {
+          sendResponse({ allowlist: Array.from(allowlistCache) });
+          break;
+        }
+
+        case 'ADD_ALLOWLIST': {
+          allowlistCache.add(message.username.toLowerCase());
+          await saveAllowlist();
+          sendResponse({ success: true });
+          break;
+        }
+
+        case 'REMOVE_ALLOWLIST': {
+          allowlistCache.delete(message.username.toLowerCase());
+          await saveAllowlist();
+          sendResponse({ success: true });
+          break;
+        }
+
+        case 'GET_BLOCKLOG': {
+          const data = await chrome.storage.local.get([STORAGE_KEYS.BLOCKLOG]);
+          sendResponse({ log: data[STORAGE_KEYS.BLOCKLOG] || [] });
+          break;
+        }
+
+        case 'RESTORE_USER': {
+          const { username } = message;
+          const key = username.toLowerCase();
+          verdictCache.set(key, { verdict: 'restored', signals: [], score: 0, ts: Date.now() });
+          await saveVerdictCache({ [key]: verdictCache.get(key) });
+          await logAction(username, [], settingsCache.mode, 'restored');
+          sendResponse({ success: true });
+          break;
+        }
+
+        case 'EXPORT_DATA': {
+          const data = await chrome.storage.local.get(null);
+          sendResponse({ data });
+          break;
+        }
+
+        case 'IMPORT_DATA': {
+          await chrome.storage.local.set(message.data);
+          await loadCaches();
+          const allowlistData = await chrome.storage.local.get([STORAGE_KEYS.ALLOWLIST]);
+          if (allowlistData[STORAGE_KEYS.ALLOWLIST]) {
+            allowlistCache = new Set(allowlistData[STORAGE_KEYS.ALLOWLIST]);
+          }
+          const settingsData = await chrome.storage.local.get([STORAGE_KEYS.SETTINGS]);
+          if (settingsData[STORAGE_KEYS.SETTINGS]) {
+            settingsCache = { ...DEFAULT_SETTINGS, ...settingsData[STORAGE_KEYS.SETTINGS] };
+          }
+          sendResponse({ success: true });
+          break;
+        }
+
+        case 'CLEAR_CACHES': {
+          userCache.clear();
+          verdictCache.clear();
+          inflightUsernames.clear();
+          await chrome.storage.local.remove([STORAGE_KEYS.USERS, STORAGE_KEYS.VERDICTS]);
+          rlog('info', 'Caches cleared');
+          sendResponse({ success: true });
+          break;
+        }
+
+        default:
+          sendResponse({ error: 'Unknown message type' });
+      }
+    } catch (e) {
+      rlog('error', 'Message handler error:', e);
+      sendResponse({ error: e.message });
+    }
+  })();
+
+  return true;
+});
+
+init();
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === 'dailyReset') {
+    const today = new Date().toISOString().split('T')[0];
+    if (statsCache.date !== today) {
+      statsCache = { checkedToday: 0, date: today, hiddenToday: 0 };
+      await saveStats();
+    }
+  }
+});
+
+chrome.alarms.create('dailyReset', { periodInMinutes: 60 });
+
+chrome.action.setBadgeText({ text: settingsCache.paused ? 'PAUSED' : '' });
+if (settingsCache.paused) {
+  chrome.action.setBadgeBackgroundColor({ color: '#ff0000' });
+}

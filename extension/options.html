@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reddit Repost Guard - Options</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #1a1a1b;
+      background: #fafafa;
+      min-height: 100vh;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      body {
+        color: #e0e0e0;
+        background: #121212;
+      }
+    }
+
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+
+    header {
+      margin-bottom: 32px;
+    }
+
+    h1 {
+      font-size: 28px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    .subtitle {
+      color: #666;
+      font-size: 15px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .subtitle {
+        color: #aaa;
+      }
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 24px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+      border: 1px solid #e5e5e5;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .card {
+        background: #1e1e1e;
+        border-color: #333;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+      }
+    }
+
+    .card-title {
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+
+    .card-desc {
+      color: #666;
+      font-size: 13px;
+      margin-bottom: 20px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .card-desc {
+        color: #aaa;
+      }
+    }
+
+    /* Threshold sliders */
+    .threshold-group {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 20px;
+    }
+
+    .threshold-item {
+      padding: 16px;
+      background: #fafafa;
+      border-radius: 8px;
+      border: 1px solid #e5e5e5;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .threshold-item {
+        background: #252525;
+        border-color: #333;
+      }
+    }
+
+    .threshold-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+
+    .threshold-name {
+      font-weight: 500;
+      font-size: 14px;
+    }
+
+    .threshold-value {
+      font-family: 'SF Mono', Monaco, monospace;
+      font-size: 13px;
+      color: #0079d3;
+      background: #e3f2fd;
+      padding: 2px 8px;
+      border-radius: 4px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .threshold-value {
+        background: #0d2b4e;
+        color: #90caf9;
+      }
+    }
+
+    .threshold-desc {
+      font-size: 12px;
+      color: #888;
+      margin-bottom: 12px;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      height: 6px;
+      -webkit-appearance: none;
+      appearance: none;
+      background: #ddd;
+      border-radius: 3px;
+      outline: none;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      input[type="range"] {
+        background: #444;
+      }
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      background: #0079d3;
+      border-radius: 50%;
+      cursor: pointer;
+      transition: transform 0.1s;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 18px;
+      height: 18px;
+      background: #0079d3;
+      border: none;
+      border-radius: 50%;
+      cursor: pointer;
+    }
+
+    /* Toggle switches */
+    .toggle-group {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 0;
+      border-bottom: 1px solid #e5e5e5;
+    }
+
+    .toggle-row:last-child {
+      border-bottom: none;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .toggle-row {
+        border-color: #333;
+      }
+    }
+
+    .toggle-info {
+      flex: 1;
+    }
+
+    .toggle-name {
+      font-weight: 500;
+      margin-bottom: 2px;
+    }
+
+    .toggle-desc {
+      font-size: 12px;
+      color: #888;
+    }
+
+    .toggle-switch {
+      position: relative;
+      width: 52px;
+      height: 28px;
+      flex-shrink: 0;
+    }
+
+    .toggle-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .toggle-slider {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: #ddd;
+      border-radius: 28px;
+      transition: 0.2s;
+    }
+
+    .toggle-slider:before {
+      content: '';
+      position: absolute;
+      height: 22px;
+      width: 22px;
+      left: 3px;
+      bottom: 3px;
+      background: white;
+      border-radius: 50%;
+      transition: 0.2s;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.2);
+    }
+
+    .toggle-switch input:checked + .toggle-slider {
+      background: #0079d3;
+    }
+
+    .toggle-switch input:checked + .toggle-slider:before {
+      transform: translateX(24px);
+    }
+
+    .toggle-switch input:disabled + .toggle-slider {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .toggle-slider {
+        background: #444;
+      }
+      .toggle-switch input:checked + .toggle-slider {
+        background: #0079d3;
+      }
+    }
+
+    /* Allowlist */
+    .allowlist-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    .allowlist-input-group {
+      display: flex;
+      gap: 8px;
+    }
+
+    .allowlist-input {
+      flex: 1;
+      padding: 10px 12px;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      font-size: 14px;
+      background: #fff;
+      color: #1a1a1b;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .allowlist-input {
+        border-color: #333;
+        background: #2d2d2d;
+        color: #fff;
+      }
+    }
+
+    .btn {
+      padding: 10px 16px;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 0.15s, transform 0.1s;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: #0079d3;
+      color: #fff;
+    }
+
+    .btn-primary:hover {
+      background: #0069c0;
+    }
+
+    .btn-secondary {
+      background: #f0f0f0;
+      color: #1a1a1b;
+      border: 1px solid #ddd;
+    }
+
+    .btn-secondary:hover {
+      background: #e0e0e0;
+    }
+
+    .btn-danger {
+      background: #ffebee;
+      color: #c62828;
+    }
+
+    .btn-danger:hover {
+      background: #ffcdd2;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .btn-secondary {
+        background: #333;
+        color: #fff;
+        border-color: #444;
+      }
+      .btn-secondary:hover {
+        background: #444;
+      }
+      .btn-danger {
+        background: #4e0d0d;
+        color: #ef9a9a;
+      }
+      .btn-danger:hover {
+        background: #7f1d1d;
+      }
+    }
+
+    .btn-sm {
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+
+    .allowlist-list {
+      max-height: 300px;
+      overflow-y: auto;
+    }
+
+    .allowlist-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: #fafafa;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      border: 1px solid #e5e5e5;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .allowlist-item {
+        background: #252525;
+        border-color: #333;
+      }
+    }
+
+    .allowlist-username {
+      font-family: 'SF Mono', Monaco, monospace;
+      font-size: 13px;
+    }
+
+    /* Log viewer */
+    .log-controls {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+
+    .log-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .log-table th,
+    .log-table td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid #e5e5e5;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .log-table th,
+      .log-table td {
+        border-color: #333;
+      }
+    }
+
+    .log-table th {
+      font-weight: 600;
+      color: #666;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .log-table th {
+        color: #aaa;
+      }
+    }
+
+    .log-table tr:hover td {
+      background: #fafafa;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .log-table tr:hover td {
+        background: #252525;
+      }
+    }
+
+    .log-user-cell {
+      font-family: 'SF Mono', Monaco, monospace;
+      font-weight: 500;
+    }
+
+    .log-verdict-badge {
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .log-verdict-badge.watch { background: #fff8e1; color: #f57f17; }
+    .log-verdict-badge.soft { background: #e3f2fd; color: #1565c0; }
+    .log-verdict-badge.hard { background: #ffebee; color: #c62828; }
+    .log-verdict-badge.restored { background: #e8f5e9; color: #2e7d32; }
+    .log-verdict-badge.allow { background: #e0e0e0; color: #666; }
+
+    @media (prefers-color-scheme: dark) {
+      .log-verdict-badge.watch { background: #3e2c00; color: #ffd54f; }
+      .log-verdict-badge.soft { background: #0d2b4e; color: #90caf9; }
+      .log-verdict-badge.hard { background: #4e0d0d; color: #ef9a9a; }
+      .log-verdict-badge.restored { background: #0d2e0d; color: #81c784; }
+      .log-verdict-badge.allow { background: #444; color: #aaa; }
+    }
+
+    .log-signals {
+      font-size: 11px;
+      color: #888;
+      max-width: 250px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .log-time {
+      font-size: 12px;
+      color: #888;
+      white-space: nowrap;
+    }
+
+    .log-actions {
+      display: flex;
+      gap: 4px;
+    }
+
+    /* Import/Export */
+    .import-export {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .textarea-wrapper {
+      flex: 1;
+      min-width: 300px;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 200px;
+      padding: 12px;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      font-family: 'SF Mono', Monaco, monospace;
+      font-size: 12px;
+      background: #fff;
+      color: #1a1a1b;
+      resize: vertical;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      textarea {
+        border-color: #333;
+        background: #1e1e1e;
+        color: #e0e0e0;
+      }
+    }
+
+    /* Section dividers */
+    .section-divider {
+      height: 1px;
+      background: #e5e5e5;
+      margin: 24px 0;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .section-divider {
+        background: #333;
+      }
+    }
+
+    /* Empty state */
+    .empty-state {
+      text-align: center;
+      padding: 40px 20px;
+      color: #888;
+    }
+
+    .empty-state-icon {
+      font-size: 48px;
+      margin-bottom: 12px;
+      opacity: 0.5;
+    }
+
+    /* Tooltip */
+    .tooltip {
+      position: relative;
+      cursor: help;
+    }
+
+    .tooltip::after {
+      content: attr(data-tooltip);
+      position: absolute;
+      bottom: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 12px;
+      background: #1a1a1b;
+      color: #fff;
+      border-radius: 6px;
+      font-size: 12px;
+      white-space: nowrap;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 0.2s, visibility 0.2s;
+      z-index: 100;
+      margin-bottom: 8px;
+    }
+
+    .tooltip:hover::after {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .tooltip::after {
+        background: #fff;
+        color: #1a1a1b;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Reddit Repost Guard</h1>
+      <p class="subtitle">Settings & Data Management</p>
+    </header>
+
+    <!-- Thresholds -->
+    <section class="card">
+      <h2 class="card-title">Detection Thresholds</h2>
+      <p class="card-desc">Adjust sensitivity for each detection signal. Score ≥ 3 triggers action.</p>
+      <div class="threshold-group" id="thresholdsContainer"></div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <!-- Toggles -->
+    <section class="card">
+      <h2 class="card-title">Behavior</h2>
+      <p class="card-desc">Configure extension behavior and blocking.</p>
+      <div class="toggle-group" id="togglesContainer"></div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <!-- Logging -->
+    <section class="card">
+      <h2 class="card-title">Logging</h2>
+      <p class="card-desc">Control verbosity of console output. Default: info. Set to trace for debugging.</p>
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-name">Log Level</div>
+          <div class="toggle-desc">error(0) < info(1) < debug(2) < trace(3). Applies to both content script and background worker.</div>
+        </div>
+        <select id="logLevelSelect" class="allowlist-input" style="width: auto; min-width: 140px;">
+          <option value="error">Error only</option>
+          <option value="info" selected>Info (default)</option>
+          <option value="debug">Debug</option>
+          <option value="trace">Trace (verbose)</option>
+        </select>
+      </div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <!-- Allowlist -->
+    <section class="card">
+      <div class="allowlist-header">
+        <h2 class="card-title">Allowlist</h2>
+        <div class="allowlist-input-group">
+          <input type="text" class="allowlist-input" id="allowlistInput" placeholder="Username (e.g., u/username)">
+          <button class="btn btn-primary" id="addAllowlistBtn">Add</button>
+        </div>
+      </div>
+      <p class="card-desc">Users on this list will never be flagged or blocked.</p>
+      <div class="allowlist-list" id="allowlistContainer"></div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <!-- Action Log -->
+    <section class="card">
+      <div class="allowlist-header">
+        <h2 class="card-title">Action Log</h2>
+        <div class="log-controls">
+          <button class="btn btn-secondary" id="refreshLogBtn">Refresh</button>
+          <button class="btn btn-danger" id="clearLogBtn">Clear Log</button>
+        </div>
+      </div>
+      <div style="overflow-x: auto;">
+        <table class="log-table" id="logTable">
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Verdict</th>
+              <th>Signals</th>
+              <th>Mode</th>
+              <th>Time</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="logTableBody"></tbody>
+        </table>
+      </div>
+      <div class="empty-state" id="logEmpty" style="display: none;">
+        <div class="empty-state-icon">📋</div>
+        <p>No actions logged yet</p>
+      </div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <!-- Import/Export -->
+    <section class="card">
+      <h2 class="card-title">Import / Export</h2>
+      <p class="card-desc">Backup or restore all settings, allowlist, and logs.</p>
+      <div class="import-export">
+        <div class="textarea-wrapper">
+          <label style="display:block; margin-bottom:8px; font-weight:500;">Export Data (JSON)</label>
+          <textarea id="exportTextarea" readonly placeholder="Click Export to generate..."></textarea>
+          <div style="margin-top: 8px; display: flex; gap: 8px;">
+            <button class="btn btn-primary" id="exportBtn">Export</button>
+            <button class="btn btn-secondary" id="copyExportBtn">Copy</button>
+          </div>
+        </div>
+        <div class="textarea-wrapper">
+          <label style="display:block; margin-bottom:8px; font-weight:500;">Import Data (JSON)</label>
+          <textarea id="importTextarea" placeholder="Paste exported JSON here..."></textarea>
+          <div style="margin-top: 8px;">
+            <button class="btn btn-primary" id="importBtn">Import</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="section-divider"></div>
+
+    <!-- Danger Zone -->
+    <section class="card" style="border-color: #ffcdd2;">
+      <h2 class="card-title" style="color: #c62828;">Danger Zone</h2>
+      <p class="card-desc">These actions cannot be undone.</p>
+      <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+        <button class="btn btn-danger" id="clearCachesBtn">Clear All Caches</button>
+        <button class="btn btn-danger" id="resetAllBtn">Reset Everything</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

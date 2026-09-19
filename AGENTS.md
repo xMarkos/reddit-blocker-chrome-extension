@@ -1,0 +1,37 @@
+# AGENTS.md — reddit-repost-guard
+
+Browser extension (Manifest V3, vanilla JS, no build step) that evaluates
+`r/popular` post authors while scrolling and highlights / hides suspected
+repost bots. Optional hard-block via Reddit API behind explicit opt-in.
+
+## Layout
+
+- `extension/` — the extension itself (owned by fix-1 while building, do not edit concurrently)
+  - `manifest.json` — MV3, `host_permissions: reddit.com`, content script on `/r/popular*`, SW background
+  - `background.js` — ONLY place that fetches Reddit; token bucket 8 req/min burst 4, queue in `chrome.storage.local`
+  - `content.js` — `MutationObserver` on `document.body`, reads `shreddit-post[author]`, batches unseen authors to background, collapses/highlights tiles
+  - `popup.html/.js`, `options.html/.js`, `styles.css`
+  - `README.md` — load-unpacked instructions
+- `AGENTS.md` (this file) — repo conventions
+
+## Key decisions (do not regress)
+
+1. `shreddit-post` + `author` attribute is the selector. Never key on Reddit CSS classes (they churn).
+2. All network (`/api/info?names=`, `/user/*/about.json`, `/api/block_user`) lives in the background SW with `credentials:include`. Content script never fetches cross-origin.
+3. Scoring: total>=700k (1), velocity>=300/d over max(age,90d) (1), link-heavy (1), session repetition>=3 (1), generated username (0.5). Threshold >=3.
+4. NEVER-block short-circuit: age<7d, deleted/no-data, allowlisted, previously restored. No single-signal blocks.
+5. Modes: `watch` (highlight only, DEFAULT) → `soft` (auto-hide + Undo toast) → `hard` (soft + `POST /api/block_user`, requires `hardBlockEnabled=false` by default). Kill-switch pauses on >20% restores/24h.
+6. Storage is `chrome.storage.local` throughout: `users` (TTL 7d), `verdicts` (TTL 30d), `blocklog[]` capped 500, `allowlist[]`, `settings{}`, `stats{}`.
+
+## Commands
+
+No npm / build. Test by loading unpacked:
+1. `chrome://extensions` → Developer mode → Load unpacked → select `extension/`
+2. Open `https://www.reddit.com/r/popular`, scroll, check badge `hidden/checked`, popup log, options thresholds.
+
+## Conventions for agents
+
+- Keep vanilla JS, defensive `try/catch`, no new deps without asking.
+- Throttle compliance is mandatory — never re-fetch a user within 24h TTL, batch names, 1 batch/sec max.
+- Copy edits must not change layout intent; visual changes go through designer lane.
+- Before broad refactors, check Background Job Board for active `extension/` writers.

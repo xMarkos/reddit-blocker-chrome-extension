@@ -1,0 +1,262 @@
+/* Reddit Repost Guard - Content Script Styles */
+
+/* Highlight mode - yellow background */
+shreddit-post.rrg-highlight,
+shreddit-comment.rrg-highlight {
+  background-color: #fffbdd !important;
+  border: 2px solid #ffd700 !important;
+  border-radius: 8px !important;
+  position: relative !important;
+  transition: background-color 0.2s, border-color 0.2s !important;
+}
+
+/* Tooltip for watch mode */
+.rrg-tooltip {
+  position: absolute !important;
+  top: 100% !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  margin-top: 8px !important;
+  padding: 12px 16px !important;
+  background: #1a1a1b !important;
+  color: #fff !important;
+  border-radius: 8px !important;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.3), 0 0 0 1px rgba(255,215,0,0.3) !important;
+  z-index: 10000 !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  transition: opacity 0.2s, visibility 0.2s !important;
+  font-size: 12px !important;
+  line-height: 1.5 !important;
+  min-width: 200px !important;
+  max-width: 300px !important;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+}
+
+.rrg-tooltip::before {
+  content: '' !important;
+  position: absolute !important;
+  bottom: 100% !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  border: 6px solid transparent !important;
+  border-bottom-color: #1a1a1b !important;
+}
+
+.rrg-tooltip-header {
+  font-weight: 600 !important;
+  font-size: 13px !important;
+  margin-bottom: 4px !important;
+  color: #ffd700 !important;
+}
+
+.rrg-tooltip-score {
+  font-size: 11px !important;
+  color: #aaa !important;
+  margin-bottom: 8px !important;
+}
+
+.rrg-tooltip-signals {
+  list-style: none !important;
+  padding: 0 !important;
+  margin: 0 0 8px 0 !important;
+}
+
+.rrg-tooltip-signals li {
+  padding: 2px 0 !important;
+  font-size: 11px !important;
+  color: #ddd !important;
+  border-bottom: 1px solid #333 !important;
+}
+
+.rrg-tooltip-signals li:last-child {
+  border-bottom: none !important;
+}
+
+.rrg-tooltip-mode {
+  font-size: 10px !important;
+  color: #888 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.5px !important;
+}
+
+/* Collapsed post styles */
+shreddit-post.rrg-collapsed,
+shreddit-comment.rrg-collapsed {
+  display: none !important;
+}
+
+.rrg-collapsed-placeholder {
+  background: #1a1a1b !important;
+  border: 1px solid #333 !important;
+  border-radius: 8px !important;
+  padding: 16px !important;
+  margin: 8px 0 !important;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  animation: rrg-fade-in 0.2s ease-out !important;
+}
+
+@keyframes rrg-fade-in {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.rrg-placeholder-content {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
+}
+
+.rrg-placeholder-text {
+  color: #ffd700 !important;
+  font-weight: 500 !important;
+  font-size: 14px !important;
+}
+
+.rrg-placeholder-actions {
+  display: flex !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+}
+
+.rrg-unhide-btn,
+.rrg-undo-btn {
+  padding: 8px 16px !important;
+  border: none !important;
+  border-radius: 4px !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  cursor: pointer !important;
+  transition: background-color 0.15s, transform 0.1s !important;
+  font-family: inherit !important;
+}
+
+.rrg-unhide-btn {
+  background: #0079d3 !important;
+  color: #fff !important;
+}
+
+.rrg-unhide-btn:hover {
+  background: #0069c0 !important;
+}
+
+.rrg-unhide-btn:active {
+  transform: scale(0.98) !important;
+}
+
+.rrg-undo-btn {
+  background: #333 !important;
+  color: #ddd !important;
+  border: 1px solid #444 !important;
+}
+
+.rrg-undo-btn:hover {
+  background: #444 !important;
+}
+
+.rrg-placeholder-reason {
+  font-size: 12px !important;
+  color: #888 !important;
+  padding-top: 8px !important;
+  border-top: 1px solid #333 !important;
+}
+
+/* Toast notifications */
+.rrg-toast {
+  position: fixed !important;
+  bottom: 24px !important;
+  right: 24px !important;
+  padding: 14px 20px !important;
+  background: #1a1a1b !important;
+  color: #fff !important;
+  border-radius: 8px !important;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.4) !important;
+  border: 1px solid #333 !important;
+  z-index: 10001 !important;
+  font-size: 14px !important;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  opacity: 0 !important;
+  transform: translateY(20px) !important;
+  transition: opacity 0.3s, transform 0.3s !important;
+  max-width: 350px !important;
+}
+
+.rrg-toast.show {
+  opacity: 1 !important;
+  transform: translateY(0) !important;
+}
+
+/* Badge on extension icon (handled in background) */
+/* .rrg-badge styles would be for any in-page badge if needed */
+
+/* Respect Reddit's dark/light mode */
+@media (prefers-color-scheme: light) {
+  .rrg-tooltip,
+  .rrg-collapsed-placeholder,
+  .rrg-toast {
+    background: #fff !important;
+    border-color: #ddd !important;
+    color: #1a1a1b !important;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.15) !important;
+  }
+
+  .rrg-tooltip::before {
+    border-bottom-color: #fff !important;
+  }
+
+  .rrg-tooltip-header {
+    color: #d4a000 !important;
+  }
+
+  .rrg-tooltip-signals li {
+    border-bottom-color: #eee !important;
+    color: #444 !important;
+  }
+
+  .rrg-placeholder-text {
+    color: #d4a000 !important;
+  }
+
+  .rrg-undo-btn {
+    background: #f0f0f0 !important;
+    color: #333 !important;
+    border-color: #ddd !important;
+  }
+
+  .rrg-undo-btn:hover {
+    background: #e0e0e0 !important;
+  }
+
+  .rrg-placeholder-reason {
+    color: #666 !important;
+    border-top-color: #eee !important;
+  }
+}
+
+/* Ensure our styles don't leak */
+shreddit-post[style*="display: none"],
+shreddit-comment[style*="display: none"] {
+  /* Our inline display:none for collapsed posts */
+}
+
+/* Animation for highlight pulse (optional) */
+@keyframes rrg-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 215, 0, 0.4); }
+  50% { box-shadow: 0 0 0 8px rgba(255, 215, 0, 0); }
+}
+
+shreddit-post.rrg-highlight:not(:hover),
+shreddit-comment.rrg-highlight:not(:hover) {
+  animation: rrg-pulse 2s infinite !important;
+}
+
+/* Reduce motion */
+@media (prefers-reduced-motion: reduce) {
+  shreddit-post.rrg-highlight,
+  shreddit-comment.rrg-highlight,
+  .rrg-collapsed-placeholder,
+  .rrg-toast {
+    animation: none !important;
+    transition: none !important;
+  }
+}
