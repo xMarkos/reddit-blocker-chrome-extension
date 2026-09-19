@@ -269,17 +269,46 @@
       return;
     }
 
-    // Create the block menu item
-    const item = document.createElement('faceplate-menu-item');
-    item.setAttribute('slot', 'overflow');
-    item.className = 'rrg-menu-block';
-    item.setAttribute('data-rrg-menu', '1');
-    item.textContent = `Block u/${author}`;
-    item.setAttribute('role', 'menuitem');
-    item.tabIndex = -1;
+    // Create native clone structure:
+    // <li rpl class="relative list-none mt-0" role="presentation" data-rrg-menu="1">
+    //   <div role="menuitem" tabindex="-1" class="flex justify-between relative px-md gap-xs cursor-pointer py-2xs -outline-offset-1" style="padding-inline-end:16px">
+    //     <span class="flex items-center justify-center text-neutral-content-weak" aria-hidden="true">
+    //       <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>
+    //     </span>
+    //     <span class="text-body-2 font-normal">Block u/NAME</span>
+    //   </div>
+    // </li>
 
-    // Click handler
-    item.addEventListener('click', (ev) => {
+    const li = document.createElement('li');
+    li.setAttribute('rpl', '');
+    li.className = 'relative list-none mt-0';
+    li.setAttribute('role', 'presentation');
+    li.setAttribute('data-rrg-menu', '1');
+
+    const div = document.createElement('div');
+    div.setAttribute('role', 'menuitem');
+    div.tabIndex = -1;
+    div.className = 'flex justify-between relative px-md gap-xs cursor-pointer py-2xs -outline-offset-1';
+    div.style.paddingInlineEnd = '16px';
+
+    // Icon span
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'flex items-center justify-center text-neutral-content-weak';
+    iconSpan.setAttribute('aria-hidden', 'true');
+    iconSpan.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>`;
+
+    // Label span
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'text-body-2 font-normal';
+    labelSpan.textContent = `Block u/${author}`;
+
+    div.appendChild(iconSpan);
+    div.appendChild(labelSpan);
+    li.appendChild(div);
+
+    // Click + keyboard handler on the div
+    function handleActivate(ev) {
+      if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') return;
       ev.stopPropagation();
       ev.preventDefault();
 
@@ -300,10 +329,13 @@
       });
 
       rlog('info', 'Manual block menu item clicked', { author, authorId });
-    });
+    }
 
-    // Append to menu
-    menuList.appendChild(item);
+    div.addEventListener('click', handleActivate);
+    div.addEventListener('keydown', handleActivate);
+
+    // Append to menu (at end)
+    menuList.appendChild(li);
     rlog('trace', 'Overflow menu: injected Block item', { author, authorId });
   }
 

@@ -312,28 +312,9 @@ shreddit-post-detail .rrg-author-link {
   font-size: inherit !important;
 }
 
-/* Manual block menu item in overflow menu */
+/* Manual block menu item in overflow menu — only marker/hook, native classes handle layout */
 .rrg-menu-block {
-  display: flex !important;
-  align-items: center !important;
-  width: 100% !important;
-  padding: 8px 16px !important;
-  font: inherit !important;
-  color: inherit !important;
-  background: transparent !important;
-  border: none !important;
-  border-radius: 0 !important;
-  cursor: pointer !important;
-  text-align: left !important;
-  transition: background 0.1s !important;
-}
-
-.rrg-menu-block:hover {
-  background: var(--rpb-neutral-10, rgba(0,0,0,0.04)) !important;
-}
-
-@media (prefers-color-scheme: dark) {
-  .rrg-menu-block:hover {
-    background: var(--rpb-neutral-90, rgba(255,255,255,0.06)) !important;
-  }
+  /* This class is on the <li data-rrg-menu="1"> element for trace/idempotency.
+     Native classes (relative list-none mt-0, flex justify-between px-md gap-xs cursor-pointer py-2xs -outline-offset-1)
+     already provide correct layout/styling. No extra rules needed. */
 }
