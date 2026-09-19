@@ -482,16 +482,105 @@ async function shouldSkipUser(username) {
   return false;
 }
 
-async function blockUser(username) {
-  const url = 'https://www.reddit.com/api/block_user';
-  const body = new URLSearchParams({ name: username });
-  rlog('info', 'Blocking user via API', { username });
-  const response = await rateLimitedFetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString()
+// In-memory CSRF token from content script (never persisted/logged)
+let latestCsrfToken = null;
+
+// Fetch redditorId (authorId) from user cache or API
+async function getAuthorId(username) {
+  const key = username.toLowerCase();
+  const cached = userCache.get(key);
+  if (cached?.authorId) {
+    return cached.authorId;
+  }
+  // Fallback: fetch user data to get authorId
+  try {
+    const user = await fetchUserSingle(username);
+    const authorId = user?.id; // about.json returns {id: "t2_...", name: "..."}
+    if (authorId) {
+      // Update cache
+      if (cached) {
+        cached.authorId = authorId;
+        await saveUsersCache({ [key]: cached });
+      }
+      return authorId;
+    }
+  } catch (e) {
+    rlog('debug', 'Failed to fetch authorId', { username, error: e.message });
+  }
+  return null;
+}
+
+// GraphQL block via /svc/shreddit/graphql
+// Tries SW fetch first; if 403 HTML (Origin mismatch), falls back to content script same-origin fetch
+async function blockUserGraphQL(username, redditorId) {
+  const csrfToken = latestCsrfToken;
+  if (!csrfToken) {
+    rlog('warn', 'No csrfToken available for GraphQL block', { username, redditorId });
+    return { success: false, status: 'no_csrf' };
+  }
+
+  const url = 'https://www.reddit.com/svc/shreddit/graphql';
+  const body = {
+    operation: 'UpdateRedditorBlockState',
+    variables: {
+      input: {
+        redditorId,
+        blockState: 'BLOCKED'
+      }
+    },
+    csrf_token: csrfToken
+  };
+
+  rlog('info', 'Attempting GraphQL block (SW)', { username, redditorId, hasCsrf: !!csrfToken });
+
+  // Try SW fetch first
+  try {
+    const response = await rateLimitedFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await response.json();
+    const success = response.ok && !data.errors;
+    if (success) {
+      rlog('info', 'GraphQL block succeeded (SW)', { username, redditorId });
+      return { success: true, status: response.status };
+    }
+    // If 403 or HTML response (Origin mismatch), trigger fallback
+    const isHtml = response.headers.get('content-type')?.includes('text/html');
+    if (response.status === 403 || isHtml) {
+      rlog('warn', 'GraphQL block 403/HTML, falling back to content script', { username, redditorId, status: response.status, contentType: response.headers.get('content-type') });
+      return await blockUserGraphQLContentScript(username, redditorId, csrfToken);
+    }
+    rlog('warn', 'GraphQL block failed (SW)', { username, redditorId, status: response.status, hasErrors: !!data.errors });
+    return { success: false, status: response.status };
+  } catch (e) {
+    rlog('warn', 'GraphQL block error (SW), falling back to content script', { username, redditorId, error: e.message });
+    return await blockUserGraphQLContentScript(username, redditorId, csrfToken);
+  }
+}
+
+// Fallback: send PERFORM_BLOCK message to content script for same-origin fetch
+async function blockUserGraphQLContentScript(username, redditorId, csrfToken) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({
+      type: 'PERFORM_BLOCK',
+      username,
+      redditorId,
+      csrfToken
+    }, (response) => {
+      if (chrome.runtime.lastError || !response) {
+        rlog('error', 'Content script block failed: no response', { username, redditorId, error: chrome.runtime.lastError?.message });
+        resolve({ success: false, status: 'no_response' });
+      } else if (response.success) {
+        rlog('info', 'GraphQL block succeeded (content script)', { username, redditorId, status: response.status });
+        resolve({ success: true, status: response.status });
+      } else {
+        rlog('warn', 'GraphQL block failed (content script)', { username, redditorId, status: response.status, error: response.error });
+        resolve({ success: false, status: response.status || 'error' });
+      }
+    });
   });
-  return response.ok;
 }
 
 async function logAction(username, signals, mode, verdict) {
@@ -574,12 +663,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               uniqueUsernames.push(u);
             }
           }
-          rlog('info', 'CHECK_USERS received', { received: usernames.length, unique: uniqueUsernames.length, usernames: uniqueUsernames.slice(0, 10), feedRepetition });
+          rlog('info', 'CHECK_USERS received', { received: usernames.length, unique: uniqueUsernames.length, usernames: uniqueUsernames.slice(0, 10), feedRepetition, authorIds: authorIds ? Object.keys(authorIds) : [], hasCsrf: !!csrfToken });
+
+          // Store latest csrfToken in memory for block fallback (never persisted to storage/logs)
+          if (csrfToken) {
+            latestCsrfToken = csrfToken;
+          }
 
           const results = {};
           const { results: userDataMap, failed } = await getUserData(uniqueUsernames);
           const failedSet = new Set(failed.map(u => u.toLowerCase()));
           const now = Date.now();
+
+          // Cache authorIds in userCache for later block use
+          if (authorIds) {
+            for (const [username, authorId] of Object.entries(authorIds)) {
+              const key = username.toLowerCase();
+              const cached = userCache.get(key);
+              if (cached && !cached.authorId) {
+                cached.authorId = authorId;
+                // Don't await to avoid slowing down the loop
+                saveUsersCache({ [key]: cached });
+              }
+            }
+          }
 
           for (const username of uniqueUsernames) {
             const key = username.toLowerCase();
@@ -634,7 +741,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 verdict = 'soft';
               } else if (settingsCache.mode === 'hard' && settingsCache.hardBlockEnabled) {
                 verdict = 'hard';
-                await blockUser(username);
+                // Attempt GraphQL block with authorId and csrfToken
+                const authorId = authorIds?.[username] || data.authorId || (await getAuthorId(username));
+                if (authorId) {
+                  const blockResult = await blockUserGraphQL(username, authorId);
+                  if (!blockResult.success) {
+                    rlog('warn', 'GraphQL block failed, local verdict remains hard', { username, redditorId: authorId, status: blockResult.status });
+                  }
+                } else {
+                  rlog('warn', 'No redditorId available for block, local verdict remains hard', { username });
+                }
               } else {
                 verdict = 'soft';
               }

@@ -100,6 +100,41 @@
         isEnabled = true;
         rlog('info', 'Extension resumed');
         break;
+      case 'PERFORM_BLOCK':
+        // Fallback: execute GraphQL block from content script (same-origin)
+        (async () => {
+          try {
+            const { username, redditorId, csrfToken } = message;
+            const url = 'https://www.reddit.com/svc/shreddit/graphql';
+            const body = {
+              operation: 'UpdateRedditorBlockState',
+              variables: {
+                input: {
+                  redditorId,
+                  blockState: 'BLOCKED'
+                }
+              },
+              csrf_token: csrfToken
+            };
+            rlog('info', 'Content script performing GraphQL block', { username, redditorId, hasCsrf: !!csrfToken });
+            const response = await fetch(url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              credentials: 'include',
+              body: JSON.stringify(body)
+            });
+            const data = await response.json();
+            const success = response.ok && !data.errors;
+            rlog('info', 'Content script GraphQL block result', { username, redditorId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+            sendResponse({ success, status: response.status });
+          } catch (e) {
+            rlog('error', 'Content script GraphQL block error', { username: message.username, error: e.message });
+            sendResponse({ success: false, error: e.message });
+          }
+        })();
+        return true; // async response
     }
     sendResponse({ success: true });
     return true;
@@ -297,6 +332,7 @@
 
     const posts = document.querySelectorAll('shreddit-post, shreddit-comment');
     const usernames = [];
+    const authorIds = {}; // username -> authorId
     const postElements = [];
     let skipped = 0;
 
@@ -306,11 +342,14 @@
         continue;
       }
 
-      const username = extractAuthor(post);
-      if (username) {
-        usernames.push(username);
-        postElements.push({ post, username });
-        feedRepetition.set(username, (feedRepetition.get(username) || 0) + 1);
+      const extracted = extractAuthor(post);
+      if (extracted && extracted.author) {
+        usernames.push(extracted.author);
+        if (extracted.authorId) {
+          authorIds[extracted.author] = extracted.authorId;
+        }
+        postElements.push({ post, username: extracted.author });
+        feedRepetition.set(extracted.author, (feedRepetition.get(extracted.author) || 0) + 1);
       } else {
         skipped++;
         rlog('trace', 'extractAuthor returned null', { tagName: post.tagName, className: post.className });
@@ -320,7 +359,7 @@
     rlog('debug', 'processVisiblePosts', { total: posts.length, new: usernames.length, skipped, usernames: usernames.slice(0, 10) });
 
     if (usernames.length > 0) {
-      checkUsers(usernames, postElements);
+      checkUsers(usernames, postElements, authorIds);
     }
   }
 
@@ -332,12 +371,19 @@
     processVisiblePosts();
   }
 
+  // Extract CSRF token from document.cookie (regex, no logging)
+  function getCsrfToken() {
+    const match = document.cookie.match(/csrf_token=([^;]+)/);
+    return match ? match[1] : null;
+  }
+
   function extractAuthor(element) {
     if (element.tagName === 'SHREDDIT-POST' || element.tagName === 'SHREDDIT-COMMENT') {
       const author = element.getAttribute('author');
+      const authorId = element.getAttribute('author-id'); // t2_... format
       if (author) {
-        rlog('trace', 'extractAuthor success (attribute)', { tagName: element.tagName, author });
-        return author;
+        rlog('trace', 'extractAuthor success (attribute)', { tagName: element.tagName, author, authorId });
+        return { author, authorId };
       }
     }
 
@@ -348,32 +394,36 @@
                      authorEl.textContent?.trim();
       if (author) {
         rlog('trace', 'extractAuthor success (fallback)', { tagName: element.tagName, method: 'querySelector', author });
-        return author;
+        return { author, authorId: null };
       }
     }
 
     const dataAuthor = element.getAttribute('data-author');
     if (dataAuthor) {
       rlog('trace', 'extractAuthor success (data-author)', { tagName: element.tagName, author: dataAuthor });
-      return dataAuthor;
+      return { author: dataAuthor, authorId: null };
     }
 
     rlog('trace', 'extractAuthor failed', { tagName: element.tagName, className: element.className });
     return null;
   }
 
-  async function checkUsers(usernames, postElements) {
+  async function checkUsers(usernames, postElements, authorIds = {}) {
     const feedRepMap = {};
     for (const name of usernames) {
       feedRepMap[name] = feedRepetition.get(name) || 0;
     }
 
-    rlog('info', 'Sending CHECK_USERS to background', { usernames, feedRepetition: feedRepMap });
+    const csrfToken = getCsrfToken();
+
+    rlog('info', 'Sending CHECK_USERS to background', { usernames, feedRepetition: feedRepMap, authorIds, hasCsrf: !!csrfToken });
 
     const response = await sendMessage({
       type: 'CHECK_USERS',
       usernames,
-      feedRepetition: feedRepMap
+      feedRepetition: feedRepMap,
+      authorIds,
+      csrfToken
     });
 
     if (!response || !response.results) {
