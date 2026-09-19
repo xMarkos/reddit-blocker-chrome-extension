@@ -1,5 +1,5 @@
 // Content script for Reddit Repost Guard
-// Runs on reddit.com/r/popular* pages
+// Runs on all reddit.com pages (author links everywhere, scoring only on r/popular)
 
 (function() {
   'use strict';
@@ -19,6 +19,11 @@
     }
   }
 
+  // Check if we're on r/popular (where scoring applies)
+  function isPopular() {
+    return location.pathname === '/r/popular' || location.pathname.startsWith('/r/popular/');
+  }
+
   // State
   const processedPosts = new WeakMap();
   const feedRepetition = new Map();
@@ -26,6 +31,7 @@
   let isEnabled = true;
   let currentMode = 'watch';
   let settings = null;
+  let linkOnlyModeLogged = false;
 
   const CLASSES = {
     HIGHLIGHT: 'rrg-highlight',
@@ -34,7 +40,8 @@
     TOAST: 'rrg-toast',
     UNHIDE_BTN: 'rrg-unhide-btn',
     UNDO_BTN: 'rrg-undo-btn',
-    BADGE: 'rrg-badge'
+    BADGE: 'rrg-badge',
+    AUTHOR_LINK: 'rrg-author-link'
   };
 
   async function init() {
@@ -47,7 +54,7 @@
         currentLogLevel = settings.logLevel || 'info';
       }
 
-      rlog('info', 'Content script initialized', { mode: currentMode, logLevel: currentLogLevel, url: location.href });
+      rlog('info', 'Content script initialized', { mode: currentMode, logLevel: currentLogLevel, url: location.href, isPopular: isPopular() });
 
       startObserver();
 
@@ -101,7 +108,7 @@
   function startObserver() {
     if (observer) return;
 
-    rlog('trace', 'Starting MutationObserver', { selector: 'shreddit-post, shreddit-comment' });
+    rlog('trace', 'Starting MutationObserver', { selector: 'shreddit-post, shreddit-comment, shreddit-post-detail' });
 
     observer = new MutationObserver((mutations) => {
       if (!isEnabled) return;
@@ -114,7 +121,7 @@
         for (const node of mutation.addedNodes) {
           if (node.nodeType === Node.ELEMENT_NODE) {
             totalAddedNodes++;
-            if (isPostElement(node) || node.querySelector('shreddit-post, shreddit-comment')) {
+            if (isPostElement(node) || node.querySelector('shreddit-post, shreddit-comment, shreddit-post-detail')) {
               postCandidates++;
               hasNewPosts = true;
             }
@@ -143,7 +150,116 @@
     processDebounceTimer = setTimeout(processVisiblePosts, 100);
   }
 
+  // Inject clickable author links on ALL reddit pages
+  function injectAuthorLinks() {
+    const posts = document.querySelectorAll('shreddit-post, shreddit-comment, shreddit-post-detail');
+    let injected = 0;
+    let skipped = 0;
+
+    for (const el of posts) {
+      const author = el.getAttribute('author');
+      if (!author || author === '[deleted]' || author === '[removed]') {
+        skipped++;
+        continue;
+      }
+
+      // Already processed?
+      if (el.querySelector('a.rrg-author-link[data-rrg-link="1"]')) {
+        skipped++;
+        continue;
+      }
+
+      // Find the author name display element
+      let target = null;
+      let method = '';
+
+      // 1. Try slot="authorName" (new Reddit faceplate)
+      const slotEl = el.querySelector('[slot="authorName"]');
+      if (slotEl) {
+        target = slotEl;
+        method = 'slot';
+      } else {
+        // 2. Try existing author link
+        const existingLink = el.querySelector('a[href*="/user/"]');
+        if (existingLink) {
+          target = existingLink;
+          method = 'existing-link';
+        } else {
+          // 3. Fallback: find header area
+          const header = el.querySelector('faceplate-hovercard, [slot="authorName"], .author, [data-author]');
+          if (header) {
+            target = header;
+            method = 'header';
+          }
+        }
+      }
+
+      if (!target) {
+        rlog('trace', 'injectAuthorLinks: no target found', { author, tagName: el.tagName });
+        skipped++;
+        continue;
+      }
+
+      const href = `https://www.reddit.com/user/${encodeURIComponent(author)}/`;
+      const displayText = `u/${author}`;
+
+      if (target.tagName === 'A' && target.getAttribute('href')?.includes(`/user/${author}/`)) {
+        // Already a correct link, just add marker
+        target.classList.add(CLASSES.AUTHOR_LINK);
+        target.setAttribute('data-rrg-link', '1');
+        target.textContent = displayText; // ensure u/ prefix
+        method = 'enhanced-existing';
+      } else {
+        // Create new link
+        const link = document.createElement('a');
+        link.className = CLASSES.AUTHOR_LINK;
+        link.href = href;
+        link.target = '_self';
+        link.rel = 'noopener';
+        link.setAttribute('data-rrg-link', '1');
+        link.textContent = displayText;
+
+        if (target.tagName === 'A') {
+          // Replace existing link
+          target.replaceWith(link);
+          method = 'replace';
+        } else if (target.parentNode) {
+          // Replace text node or element content
+          target.replaceWith(link);
+          method = 'replace';
+        } else {
+          // Append as fallback
+          el.appendChild(link);
+          method = 'append';
+        }
+      }
+
+      injected++;
+      rlog('trace', 'injectAuthorLinks', { author, tagName: el.tagName, method });
+    }
+
+    if (injected > 0) {
+      rlog('debug', 'injectAuthorLinks summary', { injected, skipped, isPopular: isPopular() });
+    }
+
+    return injected;
+  }
+
   function processVisiblePosts() {
+    // ALWAYS inject author links first (all pages)
+    injectAuthorLinks();
+
+    // Gate scoring to r/popular only
+    if (!isPopular()) {
+      if (!linkOnlyModeLogged) {
+        rlog('debug', 'link-only mode, scoring skipped', { pathname: location.pathname });
+        linkOnlyModeLogged = true;
+      }
+      return;
+    }
+
+    linkOnlyModeLogged = false;
+
     const posts = document.querySelectorAll('shreddit-post, shreddit-comment');
     const usernames = [];
     const postElements = [];
@@ -177,6 +293,7 @@
     rlog('info', 'Reprocessing visible posts due to settings change');
     processedPosts = new WeakMap();
     feedRepetition.clear();
+    linkOnlyModeLogged = false;
     processVisiblePosts();
   }
 
@@ -401,7 +518,7 @@
   }
 
   function isPostElement(element) {
-    return element.tagName === 'SHREDDIT-POST' || element.tagName === 'SHREDDIT-COMMENT';
+    return element.tagName === 'SHREDDIT-POST' || element.tagName === 'SHREDDIT-COMMENT' || element.tagName === 'SHREDDIT-POST-DETAIL';
   }
 
   if (document.readyState === 'loading') {
