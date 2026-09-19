@@ -8,7 +8,8 @@ const STORAGE_KEYS = {
   ALLOWLIST: 'allowlist',
   SETTINGS: 'settings',
   STATS: 'stats',
-  TOKEN_BUCKET: 'tokenBucket'
+  TOKEN_BUCKET: 'tokenBucket',
+  MUTED_SUBS: 'mutedSubs'
 };
 
 const LOG_LEVELS = { error: 0, info: 1, debug: 2, trace: 3 };
@@ -68,6 +69,7 @@ const inflightUsernames = new Set();
 let userCache = new Map();
 let verdictCache = new Map();
 let allowlistCache = new Set();
+let mutedSubsCache = new Map(); // subredditId -> {id, name, ts}
 let settingsCache = { ...DEFAULT_SETTINGS };
 let statsCache = { checkedToday: 0, date: new Date().toISOString().split('T')[0], hiddenToday: 0 };
 
@@ -89,7 +91,8 @@ async function init() {
       STORAGE_KEYS.TOKEN_BUCKET,
       STORAGE_KEYS.ALLOWLIST,
       STORAGE_KEYS.SETTINGS,
-      STORAGE_KEYS.STATS
+      STORAGE_KEYS.STATS,
+      STORAGE_KEYS.MUTED_SUBS
     ]);
 
     if (data[STORAGE_KEYS.TOKEN_BUCKET]) {
@@ -117,6 +120,10 @@ async function init() {
         statsCache = { checkedToday: 0, date: today, hiddenToday: 0 };
         await saveStats();
       }
+    }
+
+    if (data[STORAGE_KEYS.MUTED_SUBS]) {
+      mutedSubsCache = new Map(data[STORAGE_KEYS.MUTED_SUBS].map(s => [s.id, s]));
     }
 
     await loadCaches();
@@ -639,6 +646,170 @@ async function blockUserGraphQLContentScript(username, redditorId, csrfToken) {
   });
 }
 
+// Mute subreddit via GraphQL
+async function muteSubredditGraphQL(subredditId, csrfToken) {
+  // Check mutation cooldown
+  if (isMutationLimited()) {
+    const retrySec = Math.ceil((mutationLimitedUntil - Date.now()) / 1000);
+    rlog('warn', 'Mute subreddit skipped: mutation cooldown active', { subredditId, retrySec });
+    return { success: false, status: 'mutation_cooldown', rateLimited: true, retrySec };
+  }
+
+  if (!csrfToken) {
+    rlog('warn', 'No csrfToken available for GraphQL mute', { subredditId });
+    return { success: false, status: 'no_csrf' };
+  }
+
+  const url = 'https://www.reddit.com/svc/shreddit/graphql';
+  const body = {
+    operation: 'UpdateSubredditMuteSettings',
+    variables: {
+      input: {
+        subredditId
+      }
+    },
+    csrf_token: csrfToken
+  };
+
+  rlog('info', 'Attempting GraphQL mute subreddit (SW)', { subredditId, hasCsrf: !!csrfToken });
+
+  try {
+    const response = await rateLimitedFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await response.json();
+
+    if (isGraphQLRateLimited(data)) {
+      rlog('warn', 'GraphQL rate limited (200) on mute', { subredditId, errors: data.errors });
+      setMutationCooldown();
+      return { success: false, status: response.status, rateLimited: true, retrySec: Math.ceil((mutationLimitedUntil - Date.now()) / 1000) };
+    }
+
+    const success = response.ok && !data.errors;
+    if (success) {
+      resetMutationCooldown();
+      rlog('info', 'GraphQL mute succeeded (SW)', { subredditId });
+      return { success: true, status: response.status };
+    }
+    const isHtml = response.headers.get('content-type')?.includes('text/html');
+    if (response.status === 403 || isHtml) {
+      rlog('warn', 'GraphQL mute 403/HTML, falling back to content script', { subredditId, status: response.status, contentType: response.headers.get('content-type') });
+      return await muteSubredditGraphQLContentScript(subredditId, csrfToken);
+    }
+    rlog('warn', 'GraphQL mute failed (SW)', { subredditId, status: response.status, hasErrors: !!data.errors });
+    return { success: false, status: response.status };
+  } catch (e) {
+    rlog('warn', 'GraphQL mute error (SW), falling back to content script', { subredditId, error: e.message });
+    return await muteSubredditGraphQLContentScript(subredditId, csrfToken);
+  }
+}
+
+// Unmute subreddit via GraphQL
+async function unmuteSubredditGraphQL(subredditId, csrfToken) {
+  // Check mutation cooldown
+  if (isMutationLimited()) {
+    const retrySec = Math.ceil((mutationLimitedUntil - Date.now()) / 1000);
+    rlog('warn', 'Unmute subreddit skipped: mutation cooldown active', { subredditId, retrySec });
+    return { success: false, status: 'mutation_cooldown', rateLimited: true, retrySec };
+  }
+
+  if (!csrfToken) {
+    rlog('warn', 'No csrfToken available for GraphQL unmute', { subredditId });
+    return { success: false, status: 'no_csrf' };
+  }
+
+  const url = 'https://www.reddit.com/svc/shreddit/graphql';
+  const body = {
+    operation: 'DeleteSubredditMuteSettings',
+    variables: {
+      input: {
+        subredditId
+      }
+    },
+    csrf_token: csrfToken
+  };
+
+  rlog('info', 'Attempting GraphQL unmute subreddit (SW)', { subredditId, hasCsrf: !!csrfToken });
+
+  try {
+    const response = await rateLimitedFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await response.json();
+
+    if (isGraphQLRateLimited(data)) {
+      rlog('warn', 'GraphQL rate limited (200) on unmute', { subredditId, errors: data.errors });
+      setMutationCooldown();
+      return { success: false, status: response.status, rateLimited: true, retrySec: Math.ceil((mutationLimitedUntil - Date.now()) / 1000) };
+    }
+
+    const success = response.ok && !data.errors;
+    if (success) {
+      resetMutationCooldown();
+      rlog('info', 'GraphQL unmute succeeded (SW)', { subredditId });
+      return { success: true, status: response.status };
+    }
+    const isHtml = response.headers.get('content-type')?.includes('text/html');
+    if (response.status === 403 || isHtml) {
+      rlog('warn', 'GraphQL unmute 403/HTML, falling back to content script', { subredditId, status: response.status, contentType: response.headers.get('content-type') });
+      return await unmuteSubredditGraphQLContentScript(subredditId, csrfToken);
+    }
+    rlog('warn', 'GraphQL unmute failed (SW)', { subredditId, status: response.status, hasErrors: !!data.errors });
+    return { success: false, status: response.status };
+  } catch (e) {
+    rlog('warn', 'GraphQL unmute error (SW), falling back to content script', { subredditId, error: e.message });
+    return await unmuteSubredditGraphQLContentScript(subredditId, csrfToken);
+  }
+}
+
+// Fallback: send MUTE_SUB to content script for same-origin fetch
+async function muteSubredditGraphQLContentScript(subredditId, csrfToken) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({
+      type: 'PERFORM_MUTE_SUB',
+      subredditId,
+      csrfToken
+    }, (response) => {
+      if (chrome.runtime.lastError || !response) {
+        rlog('error', 'Content script mute failed: no response', { subredditId, error: chrome.runtime.lastError?.message });
+        resolve({ success: false, status: 'no_response' });
+      } else if (response.success) {
+        rlog('info', 'GraphQL mute succeeded (content script)', { subredditId, status: response.status });
+        resolve({ success: true, status: response.status });
+      } else {
+        rlog('warn', 'GraphQL mute failed (content script)', { subredditId, status: response.status, error: response.error, rateLimited: response.rateLimited });
+        resolve({ success: false, status: response.status || 'error', rateLimited: response.rateLimited, retrySec: response.retrySec });
+      }
+    });
+  });
+}
+
+// Fallback: send UNMUTE_SUB to content script for same-origin fetch
+async function unmuteSubredditGraphQLContentScript(subredditId, csrfToken) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({
+      type: 'PERFORM_UNMUTE_SUB',
+      subredditId,
+      csrfToken
+    }, (response) => {
+      if (chrome.runtime.lastError || !response) {
+        rlog('error', 'Content script unmute failed: no response', { subredditId, error: chrome.runtime.lastError?.message });
+        resolve({ success: false, status: 'no_response' });
+      } else if (response.success) {
+        rlog('info', 'GraphQL unmute succeeded (content script)', { subredditId, status: response.status });
+        resolve({ success: true, status: response.status });
+      } else {
+        rlog('warn', 'GraphQL unmute failed (content script)', { subredditId, status: response.status, error: response.error, rateLimited: response.rateLimited });
+        resolve({ success: false, status: response.status || 'error', rateLimited: response.rateLimited, retrySec: response.retrySec });
+      }
+    });
+  });
+}
+
 async function logAction(username, signals, mode, verdict) {
   try {
     const data = await chrome.storage.local.get([STORAGE_KEYS.BLOCKLOG]);
@@ -699,6 +870,14 @@ async function saveAllowlist() {
     await chrome.storage.local.set({ [STORAGE_KEYS.ALLOWLIST]: Array.from(allowlistCache) });
   } catch (e) {
     rlog('error', 'Save allowlist error:', e);
+  }
+}
+
+async function saveMutedSubs() {
+  try {
+    await chrome.storage.local.set({ [STORAGE_KEYS.MUTED_SUBS]: Array.from(mutedSubsCache.values()) });
+  } catch (e) {
+    rlog('error', 'Save muted subs error:', e);
   }
 }
 
@@ -942,6 +1121,148 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ success: false, username, redditorId, status: result.status, rateLimited: result.rateLimited, retrySec: result.retrySec });
           }
           break;
+        }
+
+        case 'MUTE_SUB': {
+          const { subredditId, subredditName } = message;
+          rlog('info', 'Mute subreddit requested', { subredditId, subredditName });
+
+          const result = await muteSubredditGraphQL(subredditId, latestCsrfToken);
+          if (result.success) {
+            // Persist muted subreddit
+            const entry = { id: subredditId, name: subredditName, ts: Date.now() };
+            mutedSubsCache.set(subredditId, entry);
+            await saveMutedSubs();
+            // Log for kill-switch/restore
+            await logAction(subredditName, ['muted'], 'manual', 'muted');
+            // Update stats
+            statsCache.checkedToday++;
+            statsCache.hiddenToday++;
+            await saveStats();
+            rlog('info', 'Mute subreddit succeeded', { subredditId, subredditName });
+            sendResponse({ success: true, subredditId, subredditName, status: result.status });
+          } else {
+            rlog('warn', 'Mute subreddit failed', { subredditId, subredditName, status: result.status, rateLimited: result.rateLimited });
+            sendResponse({ success: false, subredditId, subredditName, status: result.status, rateLimited: result.rateLimited, retrySec: result.retrySec });
+          }
+          break;
+        }
+
+        case 'UNMUTE_SUB': {
+          const { subredditId, subredditName } = message;
+          rlog('info', 'Unmute subreddit requested', { subredditId, subredditName });
+
+          const result = await unmuteSubredditGraphQL(subredditId, latestCsrfToken);
+          if (result.success) {
+            // Remove from muted subs
+            mutedSubsCache.delete(subredditId);
+            await saveMutedSubs();
+            // Log for restore
+            await logAction(subredditName, ['unmuted'], 'manual', 'unmuted');
+            rlog('info', 'Unmute subreddit succeeded', { subredditId, subredditName });
+            sendResponse({ success: true, subredditId, subredditName, status: result.status });
+          } else {
+            rlog('warn', 'Unmute subreddit failed', { subredditId, subredditName, status: result.status, rateLimited: result.rateLimited });
+            sendResponse({ success: false, subredditId, subredditName, status: result.status, rateLimited: result.rateLimited, retrySec: result.retrySec });
+          }
+          break;
+        }
+
+        case 'GET_MUTED_SUBS': {
+          sendResponse({ mutedSubs: Array.from(mutedSubsCache.values()) });
+          break;
+        }
+
+        case 'PERFORM_MUTE_SUB': {
+          // Fallback: execute GraphQL mute from content script (same-origin)
+          (async () => {
+            try {
+              const { subredditId, csrfToken } = message;
+              const url = 'https://www.reddit.com/svc/shreddit/graphql';
+              const body = {
+                operation: 'UpdateSubredditMuteSettings',
+                variables: {
+                  input: {
+                    subredditId
+                  }
+                },
+                csrf_token: csrfToken
+              };
+              rlog('info', 'Content script performing GraphQL mute subreddit', { subredditId, hasCsrf: !!csrfToken });
+              const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(body)
+              });
+              const data = await response.json();
+
+              // Detect GraphQL rate limit (200 with errors.extensions.code === "RATE_LIMITED")
+              const isRateLimited = data?.errors?.some?.(err =>
+                err.extensions?.code === 'RATE_LIMITED' ||
+                (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
+              );
+
+              const success = response.ok && !data.errors;
+              if (isRateLimited) {
+                rlog('warn', 'GraphQL rate limited (200) in content script on mute', { subredditId, errors: data.errors });
+                sendResponse({ success: false, status: response.status, rateLimited: true });
+              } else {
+                rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+                sendResponse({ success, status: response.status });
+              }
+            } catch (e) {
+              rlog('error', 'Content script GraphQL mute error', { subredditId, error: e.message });
+              sendResponse({ success: false, error: e.message });
+            }
+          })();
+          return true; // async response
+        }
+
+        case 'PERFORM_UNMUTE_SUB': {
+          // Fallback: execute GraphQL unmute from content script (same-origin)
+          (async () => {
+            try {
+              const { subredditId, csrfToken } = message;
+              const url = 'https://www.reddit.com/svc/shreddit/graphql';
+              const body = {
+                operation: 'DeleteSubredditMuteSettings',
+                variables: {
+                  input: {
+                    subredditId
+                  }
+                },
+                csrf_token: csrfToken
+              };
+              rlog('info', 'Content script performing GraphQL unmute subreddit', { subredditId, hasCsrf: !!csrfToken });
+              const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(body)
+              });
+              const data = await response.json();
+
+              // Detect GraphQL rate limit (200 with errors.extensions.code === "RATE_LIMITED")
+              const isRateLimited = data?.errors?.some?.(err =>
+                err.extensions?.code === 'RATE_LIMITED' ||
+                (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
+              );
+
+              const success = response.ok && !data.errors;
+              if (isRateLimited) {
+                rlog('warn', 'GraphQL rate limited (200) in content script on unmute', { subredditId, errors: data.errors });
+                sendResponse({ success: false, status: response.status, rateLimited: true });
+              } else {
+                rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+                sendResponse({ success, status: response.status });
+              }
+            } catch (e) {
+              rlog('error', 'Content script GraphQL unmute error', { subredditId, error: e.message });
+              sendResponse({ success: false, error: e.message });
+            }
+          })();
+          return true; // async response
         }
 
         default:

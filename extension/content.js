@@ -32,6 +32,7 @@
   let currentMode = 'watch';
   let settings = null;
   let linkOnlyModeLogged = false;
+  const mutedSubsCache = new Map(); // subredditId -> {id, name, ts}
 
   const CLASSES = {
     HIGHLIGHT: 'rrg-highlight',
@@ -57,6 +58,7 @@
       rlog('info', 'Content script initialized', { mode: currentMode, logLevel: currentLogLevel, url: location.href, isPopular: isPopular() });
 
       startObserver();
+      await loadMutedSubs();
 
       // Initial scan of existing DOM
       rlog('trace', 'Running initial DOM scan');
@@ -90,7 +92,7 @@
         isEnabled = !settings.paused;
         currentLogLevel = settings.logLevel || 'info';
         rlog('info', 'Settings updated from background', { mode: currentMode, logLevel: currentLogLevel, paused: settings.paused });
-        reprocessVisiblePosts();
+        loadMutedSubs().then(() => reprocessVisiblePosts());
         break;
       case 'PAUSE':
         isEnabled = false;
@@ -147,6 +149,98 @@
           }
         })();
         return true; // async response
+      case 'PERFORM_MUTE_SUB':
+        // Fallback: execute GraphQL mute from content script (same-origin)
+        (async () => {
+          try {
+            const { subredditId, csrfToken } = message;
+            const url = 'https://www.reddit.com/svc/shreddit/graphql';
+            const body = {
+              operation: 'UpdateSubredditMuteSettings',
+              variables: {
+                input: {
+                  subredditId
+                }
+              },
+              csrf_token: csrfToken
+            };
+            rlog('info', 'Content script performing GraphQL mute subreddit', { subredditId, hasCsrf: !!csrfToken });
+            const response = await fetch(url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              credentials: 'include',
+              body: JSON.stringify(body)
+            });
+            const data = await response.json();
+
+            // Detect GraphQL rate limit (200 with errors.extensions.code === "RATE_LIMITED")
+            const isRateLimited = data?.errors?.some?.(err =>
+              err.extensions?.code === 'RATE_LIMITED' ||
+              (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
+            );
+
+            const success = response.ok && !data.errors;
+            if (isRateLimited) {
+              rlog('warn', 'GraphQL rate limited (200) in content script on mute', { subredditId, errors: data.errors });
+              sendResponse({ success: false, status: response.status, rateLimited: true });
+            } else {
+              rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+              sendResponse({ success, status: response.status });
+            }
+          } catch (e) {
+            rlog('error', 'Content script GraphQL mute error', { subredditId: message.subredditId, error: e.message });
+            sendResponse({ success: false, error: e.message });
+          }
+        })();
+        return true; // async response
+      case 'PERFORM_UNMUTE_SUB':
+        // Fallback: execute GraphQL unmute from content script (same-origin)
+        (async () => {
+          try {
+            const { subredditId, csrfToken } = message;
+            const url = 'https://www.reddit.com/svc/shreddit/graphql';
+            const body = {
+              operation: 'DeleteSubredditMuteSettings',
+              variables: {
+                input: {
+                  subredditId
+                }
+              },
+              csrf_token: csrfToken
+            };
+            rlog('info', 'Content script performing GraphQL unmute subreddit', { subredditId, hasCsrf: !!csrfToken });
+            const response = await fetch(url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              credentials: 'include',
+              body: JSON.stringify(body)
+            });
+            const data = await response.json();
+
+            // Detect GraphQL rate limit (200 with errors.extensions.code === "RATE_LIMITED")
+            const isRateLimited = data?.errors?.some?.(err =>
+              err.extensions?.code === 'RATE_LIMITED' ||
+              (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
+            );
+
+            const success = response.ok && !data.errors;
+            if (isRateLimited) {
+              rlog('warn', 'GraphQL rate limited (200) in content script on unmute', { subredditId, errors: data.errors });
+              sendResponse({ success: false, status: response.status, rateLimited: true });
+            } else {
+              rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+              sendResponse({ success, status: response.status });
+            }
+          } catch (e) {
+            rlog('error', 'Content script GraphQL unmute error', { subredditId: message.subredditId, error: e.message });
+            sendResponse({ success: false, error: e.message });
+          }
+        })();
+        return true; // async response
       case 'MANUAL_BLOCK':
         // Response from background after manual block
         (async () => {
@@ -171,6 +265,42 @@
             }
           } catch (e) {
             rlog('error', 'MANUAL_BLOCK response error', { error: e.message });
+          }
+        })();
+        sendResponse({ success: true });
+        return true;
+      case 'MUTE_SUB':
+        // Response from background after mute subreddit
+        (async () => {
+          try {
+            const { subredditId, subredditName, success, status, rateLimited, retrySec } = message;
+            rlog('info', 'Mute subreddit response', { subredditId, subredditName, success, status, rateLimited, retrySec });
+            if (success) {
+              // Hide all posts from this subreddit
+              hideSubredditPosts(subredditId, subredditName);
+              showToast(`Muted ${subredditName}`);
+            } else if (rateLimited) {
+              const wait = retrySec ? `${retrySec}s` : 'a moment';
+              showToast(`Rate limited. Try again in ${wait}.`);
+            } else {
+              showToast(`Failed to mute ${subredditName} (${status})`);
+            }
+          } catch (e) {
+            rlog('error', 'MUTE_SUB response error', { error: e.message });
+          }
+        })();
+        sendResponse({ success: true });
+        return true;
+      case 'UNMUTE_SUB':
+        // Unmute subreddit (from options or undo)
+        (async () => {
+          try {
+            const { subredditId, subredditName } = message;
+            rlog('info', 'Unmute subreddit', { subredditId, subredditName });
+            unmuteSubreddit(subredditId, subredditName);
+            showToast(`Unmuted ${subredditName}`);
+          } catch (e) {
+            rlog('error', 'UNMUTE_SUB error', { error: e.message });
           }
         })();
         sendResponse({ success: true });
@@ -257,6 +387,9 @@
 
     const author = post.getAttribute('author');
     const authorId = post.getAttribute('author-id'); // t2_...
+    const subredditName = post.getAttribute('subreddit-prefixed-name'); // r/subreddit
+    const subredditId = post.getAttribute('subreddit-id'); // t5_...
+
     if (!author || author === '[deleted]' || author === '[removed]') {
       rlog('trace', 'Overflow menu: invalid author', { author });
       return;
@@ -278,60 +411,113 @@
       return;
     }
 
-    // Check if already injected
-    if (menuList.querySelector('[data-rrg-menu="1"]')) {
+    // Check if already injected (both Block and Mute markers)
+    if (menuList.querySelector('[data-rrg-menu="1"]') || menuList.querySelector('[data-rrg-menu="2"]')) {
       rlog('trace', 'Overflow menu: already injected', { author });
       return;
     }
 
-    // Create native clone structure matching exact outerHTML spec:
-    // <li rpl class="relative list-none mt-0" role="presentation" data-rrg-menu="1">
-    //   <div role="menuitem" tabindex="-1" class="text-secondary-plain hover:text-secondary-plain-hover active:bg-interactive-pressed hover:bg-neutral-background-hover hover:no-underline cursor-pointer flex justify-between relative px-md gap-xs py-2xs -outline-offset-1" style="padding-inline-end:16px">
-    //     <span class="flex items-center gap-xs min-w-0 shrink">
-    //       <span class="flex shrink-0 items-center justify-center h-xl w-xl text-20 leading-4" aria-hidden="true">
-    //         <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>
-    //       </span>
-    //       <span class="flex flex-col justify-center min-w-0 shrink py-[0.375rem]">
-    //         <span class="text-body-2">Block u/NAME</span>
-    //         <span class="text-caption-1 text-secondary-plain-weak"></span>
-    //       </span>
-    //     </span>
-    //     <span class="flex items-center shrink-0">
-    //       <span class="flex items-center justify-center h-lg"></span>
-    //     </span>
-    //   </div>
-    // </li>
+    // Block user item (marker "1")
+    const blockIconSVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>`;
+    const blockLi = createNativeMenuItem(
+      `Block u/${author}`,
+      blockIconSVG,
+      '1',
+      (div, li) => {
+        overflowMenu.close?.();
+        sendMessage({
+          type: 'MANUAL_BLOCK',
+          username: author,
+          redditorId: authorId
+        }).then(response => {
+          if (!response?.success) {
+            showToast(`Failed to block u/${author}`);
+          }
+        });
+        rlog('info', 'Manual block menu item clicked', { author, authorId });
+      }
+    );
+    menuList.appendChild(blockLi);
+    rlog('trace', 'Overflow menu: injected Block item', { author, authorId });
 
+    // Mute subreddit item (marker "2")
+    if (subredditName && subredditId) {
+      const muteIconSVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14.1 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>`;
+      const muteLi = createNativeMenuItem(
+        `Mute ${subredditName}`,
+        muteIconSVG,
+        '2',
+        (div, li) => {
+          overflowMenu.close?.();
+          sendMessage({
+            type: 'MUTE_SUB',
+            subredditId,
+            subredditName
+          }).then(response => {
+            if (response?.success) {
+              // Hide all posts from this subreddit
+              hideSubredditPosts(subredditId, subredditName);
+              showToast(`Muted ${subredditName}`);
+            } else {
+              showToast(`Failed to mute ${subredditName}`);
+            }
+          });
+          rlog('info', 'Mute subreddit menu item clicked', { subredditName, subredditId });
+        }
+      );
+      menuList.appendChild(muteLi);
+      rlog('trace', 'Overflow menu: injected Mute item', { subredditName, subredditId });
+    }
+  }
+
+  // Initialize overflow menu handler
+  setupOverflowMenuBlock();
+
+  // Load muted subreddits from background
+  async function loadMutedSubs() {
+    try {
+      const response = await sendMessage({ type: 'GET_MUTED_SUBS' });
+      if (response && response.mutedSubs) {
+        mutedSubsCache.clear();
+        response.mutedSubs.forEach(s => mutedSubsCache.set(s.id, s));
+      }
+    } catch (e) {
+      rlog('warn', 'Failed to load muted subs', { error: e.message });
+    }
+  }
+  // Check if a subreddit is muted
+  function isSubMuted(subredditId) {
+    return mutedSubsCache.has(subredditId);
+  }
+
+  // Create a native menu item row (shared for Block and Mute)
+  function createNativeMenuItem(label, iconSVG, marker, handler) {
     const li = document.createElement('li');
     li.setAttribute('rpl', '');
     li.className = 'relative list-none mt-0';
     li.setAttribute('role', 'presentation');
-    li.setAttribute('data-rrg-menu', '1');
+    li.setAttribute('data-rrg-menu', marker);
 
     const div = document.createElement('div');
     div.setAttribute('role', 'menuitem');
     div.tabIndex = -1;
-    // Full native classes for color/hover/active states + layout
     div.className = 'text-secondary-plain hover:text-secondary-plain-hover active:bg-interactive-pressed hover:bg-neutral-background-hover hover:no-underline cursor-pointer flex justify-between relative px-md gap-xs py-2xs -outline-offset-1';
     div.style.paddingInlineEnd = '16px';
 
-    // Outer wrapper span
     const outerSpan = document.createElement('span');
     outerSpan.className = 'flex items-center gap-xs min-w-0 shrink';
 
-    // Icon span with exact native sizing
     const iconSpan = document.createElement('span');
     iconSpan.className = 'flex shrink-0 items-center justify-center h-xl w-xl text-20 leading-4';
     iconSpan.setAttribute('aria-hidden', 'true');
-    iconSpan.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>`;
+    iconSpan.innerHTML = iconSVG;
 
-    // Label stack: flex-col with text-body-2 label + empty text-caption-1
     const labelStack = document.createElement('span');
     labelStack.className = 'flex flex-col justify-center min-w-0 shrink py-[0.375rem]';
 
     const labelSpan = document.createElement('span');
     labelSpan.className = 'text-body-2';
-    labelSpan.textContent = `Block u/${author}`;
+    labelSpan.textContent = label;
 
     const emptyCaption = document.createElement('span');
     emptyCaption.className = 'text-caption-1 text-secondary-plain-weak';
@@ -342,7 +528,6 @@
     outerSpan.appendChild(iconSpan);
     outerSpan.appendChild(labelStack);
 
-    // Trailing span with h-lg
     const trailingSpan = document.createElement('span');
     trailingSpan.className = 'flex items-center shrink-0';
     const trailingInner = document.createElement('span');
@@ -353,41 +538,53 @@
     div.appendChild(trailingSpan);
     li.appendChild(div);
 
-    // Click + keyboard handler on the div
     function handleActivate(ev) {
       if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') return;
       ev.stopPropagation();
       ev.preventDefault();
-
-      // Close the menu
-      overflowMenu.close?.();
-
-      // Send MANUAL_BLOCK to background
-      sendMessage({
-        type: 'MANUAL_BLOCK',
-        username: author,
-        redditorId: authorId
-      }).then(response => {
-        if (response?.success) {
-          // Local collapse handled by MANUAL_BLOCK response handler
-        } else {
-          showToast(`Failed to block u/${author}`);
-        }
-      });
-
-      rlog('info', 'Manual block menu item clicked', { author, authorId });
+      handler(div, li);
     }
 
     div.addEventListener('click', handleActivate);
     div.addEventListener('keydown', handleActivate);
 
-    // Append to menu (at end)
-    menuList.appendChild(li);
-    rlog('trace', 'Overflow menu: injected Block item', { author, authorId });
+    return li;
   }
 
-  // Initialize overflow menu handler
-  setupOverflowMenuBlock();
+  // Hide all posts from a muted subreddit
+  function hideSubredditPosts(subredditId, subredditName) {
+    const posts = document.querySelectorAll('shreddit-post');
+    let hidden = 0;
+    for (const post of posts) {
+      if (processedPosts.has(post)) continue;
+      const postSubId = post.getAttribute('subreddit-id');
+      if (postSubId === subredditId) {
+        applyVerdict(post, subredditName, { verdict: 'muted', signals: ['muted_subreddit'], score: 99, subredditId });
+        hidden++;
+      }
+    }
+    if (hidden > 0) {
+      rlog('info', 'Hidden posts from muted subreddit', { subredditId, hidden });
+    }
+  }
+
+  // Unmute: restore all posts from a subreddit
+  function unmuteSubreddit(subredditId, subredditName) {
+    const posts = document.querySelectorAll('shreddit-post');
+    let restored = 0;
+    for (const post of posts) {
+      const data = processedPosts.get(post);
+      if (data && data.username === subredditName && data.verdict?.verdict === 'muted') {
+        const placeholder = post.previousElementSibling;
+        if (placeholder && placeholder.classList.contains(`${CLASSES.COLLAPSED}-placeholder`)) {
+          unhidePost(post, placeholder, subredditName);
+          restored++;
+        }
+      }
+    }
+    mutedSubsCache.delete(subredditId);
+    rlog('info', 'Restored posts from unmuted subreddit', { subredditId, restored });
+  }
 
   let processDebounceTimer = null;
   function debounceProcessPosts() {
@@ -545,10 +742,18 @@
     const authorIds = {}; // username -> authorId
     const postElements = [];
     let skipped = 0;
+    let mutedSkipped = 0;
 
     for (const post of posts) {
       if (processedPosts.has(post)) {
         skipped++;
+        continue;
+      }
+
+      // Skip posts from muted subreddits
+      const postSubId = post.getAttribute('subreddit-id');
+      if (postSubId && isSubMuted(postSubId)) {
+        mutedSkipped++;
         continue;
       }
 
@@ -566,7 +771,7 @@
       }
     }
 
-    rlog('debug', 'processVisiblePosts', { total: posts.length, new: usernames.length, skipped, usernames: usernames.slice(0, 10) });
+    rlog('debug', 'processVisiblePosts', { total: posts.length, new: usernames.length, skipped, mutedSkipped, usernames: usernames.slice(0, 10) });
 
     if (usernames.length > 0) {
       checkUsers(usernames, postElements, authorIds);

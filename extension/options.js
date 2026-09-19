@@ -92,6 +92,7 @@ const LOG_LEVEL_OPTIONS = [
 // State
 let settings = { ...getDefaultSettings() };
 let allowlist = new Set();
+let mutedSubs = []; // [{id, name, ts}]
 let log = [];
 let logFilterText = '';
 let logFilterVerdict = 'all';
@@ -105,10 +106,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function loadAllData() {
   try {
-    const [settingsRes, allowlistRes, logRes] = await Promise.all([
+    const [settingsRes, allowlistRes, logRes, mutedSubsRes] = await Promise.all([
       sendMessage({ type: 'GET_SETTINGS' }),
       sendMessage({ type: 'GET_ALLOWLIST' }),
-      sendMessage({ type: 'GET_BLOCKLOG' })
+      sendMessage({ type: 'GET_BLOCKLOG' }),
+      sendMessage({ type: 'GET_MUTED_SUBS' })
     ]);
 
     if (settingsRes) {
@@ -119,6 +121,9 @@ async function loadAllData() {
     }
     if (logRes) {
       log = logRes.log || [];
+    }
+    if (mutedSubsRes) {
+      mutedSubs = mutedSubsRes.mutedSubs || [];
     }
   } catch (e) {
     console.error('[Reddit Repost Guard] Options load error:', e);
@@ -161,6 +166,7 @@ function renderAll() {
   renderToggles();
   renderLogLevel();
   renderAllowlist();
+  renderMutedSubs();
   renderLog();
 }
 
@@ -261,6 +267,34 @@ function renderAllowlist() {
       allowlist.delete(username);
       await saveAllowlist();
       renderAllowlist();
+    });
+  });
+}
+
+function renderMutedSubs() {
+  const container = document.getElementById('mutedSubsContainer');
+  const sorted = [...mutedSubs].sort((a, b) => a.name.localeCompare(b.name));
+
+  if (sorted.length === 0) {
+    container.innerHTML = '<div class="empty-state"><div class="empty-state-icon">🔇</div><p>No muted subreddits</p></div>';
+    return;
+  }
+
+  container.innerHTML = sorted.map(sub => `
+    <div class="allowlist-item">
+      <span class="allowlist-username">${escapeHtml(sub.name)}</span>
+      <button class="btn btn-secondary btn-sm" data-sub-id="${escapeHtml(sub.id)}" title="Unmute subreddit">Unmute</button>
+    </div>
+  `).join('');
+
+  container.querySelectorAll('button[data-sub-id]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const subredditId = btn.dataset.subId;
+      const sub = mutedSubs.find(s => s.id === subredditId);
+      if (!sub) return;
+      await sendMessage({ type: 'UNMUTE_SUB', subredditId: sub.id, subredditName: sub.name });
+      await loadAllData();
+      renderMutedSubs();
     });
   });
 }
@@ -369,6 +403,14 @@ async function saveAllowlist() {
     username: ''
   });
   await chrome.storage.local.set({ allowlist: Array.from(allowlist) });
+}
+
+async function saveMutedSubs() {
+  await sendMessage({
+    type: 'UNMUTE_SUB',
+    subredditId: '',
+    subredditName: ''
+  });
 }
 
 function setupEventListeners() {
