@@ -9,7 +9,8 @@ const STORAGE_KEYS = {
   SETTINGS: 'settings',
   STATS: 'stats',
   TOKEN_BUCKET: 'tokenBucket',
-  MUTED_SUBS: 'mutedSubs'
+  MUTED_SUBS: 'mutedSubs',
+  PENDING_LOOKUPS: 'pendingLookups'
 };
 
 const LOG_LEVELS = { error: 0, info: 1, debug: 2, trace: 3 };
@@ -63,6 +64,9 @@ let tokenBucket = {
   queue: []
 };
 
+// Persistent pending lookups (usernames) for SW restart survival
+let pendingLookups = [];
+
 // Inflight dedupe: track usernames currently being fetched or queued
 const inflightUsernames = new Set();
 
@@ -92,7 +96,8 @@ async function init() {
       STORAGE_KEYS.ALLOWLIST,
       STORAGE_KEYS.SETTINGS,
       STORAGE_KEYS.STATS,
-      STORAGE_KEYS.MUTED_SUBS
+      STORAGE_KEYS.MUTED_SUBS,
+      STORAGE_KEYS.PENDING_LOOKUPS
     ]);
 
     if (data[STORAGE_KEYS.TOKEN_BUCKET]) {
@@ -126,7 +131,21 @@ async function init() {
       mutedSubsCache = new Map(data[STORAGE_KEYS.MUTED_SUBS].map(s => [s.id, s]));
     }
 
+    // Load persistent pending lookups and rehydrate in-memory queue
+    if (data[STORAGE_KEYS.PENDING_LOOKUPS]) {
+      pendingLookups = data[STORAGE_KEYS.PENDING_LOOKUPS] || [];
+      rlog('info', 'Rehydrated pending lookups', { count: pendingLookups.length });
+    }
+
     await loadCaches();
+
+    // Rehydrate pending lookups: enqueue real lookup jobs for stale/missing entries
+    // Skip: fresh user cache (7d TTL), fresh verdict cache (30d TTL), allowlisted
+    // Dedupe via inflightUsernames, cap at maxQueueSize
+    await rehydratePendingLookups();
+
+    // Schedule alarm for any active backoff expiry
+    scheduleBackoffAlarms();
 
     setInterval(() => {
       refillTokens();
@@ -169,11 +188,173 @@ async function loadCaches() {
 
 async function saveTokenBucket() {
   try {
-    // Persist 429 backoff state and mutation rate limit state in tokenBucket
-    const toStore = { ...tokenBucket, rateLimitedUntil, consecutive429, mutationLimitedUntil, consecutiveMutationLimited };
+    // Persist only serializable throttle state + queueDepth for observability
+    // Queue array (with functions) stays in-memory only
+    const toStore = {
+      tokens: tokenBucket.tokens,
+      lastRefill: tokenBucket.lastRefill,
+      rateLimitedUntil,
+      consecutive429,
+      mutationLimitedUntil,
+      consecutiveMutationLimited,
+      queueDepth: tokenBucket.queue.length
+    };
     await chrome.storage.local.set({ [STORAGE_KEYS.TOKEN_BUCKET]: toStore });
   } catch (e) {
     rlog('error', 'Save token bucket error:', e);
+  }
+}
+
+// Persistent pending lookups management
+async function savePendingLookups() {
+  try {
+    // Cap at maxQueueSize, dedupe
+    const unique = [...new Set(pendingLookups)].slice(0, TOKEN_BUCKET_CONFIG.maxQueueSize);
+    pendingLookups = unique;
+    await chrome.storage.local.set({ [STORAGE_KEYS.PENDING_LOOKUPS]: pendingLookups });
+  } catch (e) {
+    rlog('error', 'Save pending lookups error:', e);
+  }
+}
+
+// Rehydrate pending lookups on SW restart: enqueue real lookup jobs for stale entries
+async function rehydratePendingLookups() {
+  try {
+    if (pendingLookups.length === 0) return;
+
+    const now = Date.now();
+    const toRehydrate = [];
+    const freshSkipped = [];
+
+    for (const username of pendingLookups) {
+      const key = username.toLowerCase();
+
+      // Skip if already inflight/queued
+      if (inflightUsernames.has(key)) continue;
+      const alreadyQueued = tokenBucket.queue.some(item => item.username?.toLowerCase() === key);
+      if (alreadyQueued) continue;
+
+      // Skip if fresh user cache (7d TTL)
+      const userEntry = userCache.get(key);
+      if (userEntry && (now - userEntry.ts) < CACHE_TTL.users) {
+        rlog('trace', 'Rehydrate skip: fresh user cache', { username });
+        freshSkipped.push(username);
+        continue;
+      }
+
+      // Skip if fresh verdict cache (30d TTL) - verdict means we already scored
+      const verdictEntry = verdictCache.get(key);
+      if (verdictEntry && (now - verdictEntry.ts) < CACHE_TTL.verdicts) {
+        rlog('trace', 'Rehydrate skip: fresh verdict cache', { username });
+        freshSkipped.push(username);
+        continue;
+      }
+
+      // Skip if allowlisted
+      if (allowlistCache.has(key)) {
+        rlog('trace', 'Rehydrate skip: allowlisted', { username });
+        freshSkipped.push(username);
+        continue;
+      }
+
+      toRehydrate.push(username);
+    }
+
+    // Cap at maxQueueSize
+    const capped = toRehydrate.slice(0, TOKEN_BUCKET_CONFIG.maxQueueSize);
+
+    // Enqueue each as a real lookup job via queueRequest
+    let enqueued = 0;
+    for (const username of capped) {
+      const key = username.toLowerCase();
+      inflightUsernames.add(key);
+
+      // Create a promise that calls getUserData for this single username
+      // queueRequest expects (fn, resolve, reject, username)
+      queueRequest(
+        async () => {
+          const { results, failed } = await getUserData([username]);
+          // If failed (429/5xx), the username stays in pendingLookups for retry
+          // If succeeded, removePendingLookup is called in processQueue
+          return { results, failed };
+        },
+        (result) => {
+          // Success - pendingLookups entry removed in processQueue via removePendingLookup
+          rlog('trace', 'Rehydrated lookup succeeded', { username });
+        },
+        (error) => {
+          // Failure - keep in pendingLookups for next retry cycle
+          rlog('warn', 'Rehydrated lookup failed', { username, error: error.message });
+          inflightUsernames.delete(key);
+        },
+        username
+      );
+      enqueued++;
+    }
+
+    if (enqueued > 0) {
+      rlog('info', 'Rehydrated pending lookups into queue', { enqueued, queueLen: tokenBucket.queue.length });
+    }
+
+    // Remove fresh/allowlisted entries from pendingLookups (no work needed).
+    // Keep everything else: capped ones are now in-flight (removed on completion
+    // via removePendingLookup in processQueue), overflow beyond cap stays for
+    // the next rehydrate cycle, inflight/already-queued stays.
+    for (const username of freshSkipped) {
+      removePendingLookup(username);
+    }
+  } catch (e) {
+    rlog('error', 'Rehydrate pending lookups error:', e);
+  }
+}
+
+function addPendingLookup(username) {
+  const key = username.toLowerCase();
+  if (!pendingLookups.some(u => u.toLowerCase() === key)) {
+    pendingLookups.push(username);
+    savePendingLookups();
+  }
+}
+
+function removePendingLookup(username) {
+  const key = username.toLowerCase();
+  const idx = pendingLookups.findIndex(u => u.toLowerCase() === key);
+  if (idx !== -1) {
+    pendingLookups.splice(idx, 1);
+    savePendingLookups();
+  }
+}
+
+// Alarm scheduling for backoff expiry wake-up
+// Use `when` (ms since epoch) for sub-minute precision, else delayInMinutes
+function scheduleBackoffAlarms() {
+  const now = Date.now();
+  
+  // Clear existing backoff alarms
+  chrome.alarms.clear('rateLimitBackoff');
+  chrome.alarms.clear('mutationLimitBackoff');
+  
+  function createAlarm(name, until) {
+    if (until <= now) return;
+    const delayMs = until - now;
+    if (delayMs < 60000) {
+      // Sub-minute: use `when` (ms since epoch) for precision
+      chrome.alarms.create(name, { when: until + 1000 }); // +1s buffer
+      rlog('trace', `Scheduled ${name} alarm (sub-minute)`, { delayMs, when: until + 1000 });
+    } else {
+      // Minute+: use delayInMinutes (ceil)
+      const delayMinutes = Math.ceil(delayMs / 60000);
+      chrome.alarms.create(name, { delayInMinutes: delayMinutes });
+      rlog('trace', `Scheduled ${name} alarm`, { delayMinutes, until });
+    }
+  }
+  
+  if (rateLimitedUntil > now) {
+    createAlarm('rateLimitBackoff', rateLimitedUntil);
+  }
+  
+  if (mutationLimitedUntil > now) {
+    createAlarm('mutationLimitBackoff', mutationLimitedUntil);
   }
 }
 
@@ -212,6 +393,9 @@ function queueRequest(fn, resolve, reject, username) {
     return;
   }
   tokenBucket.queue.push({ fn, resolve, reject, username });
+  if (username) {
+    addPendingLookup(username);
+  }
   rlog('trace', 'Request queued', { queueLen: tokenBucket.queue.length, tokens: tokenBucket.tokens.toFixed(2), username });
   saveTokenBucket();
   processQueue();
@@ -221,7 +405,10 @@ async function processQueue() {
   let processed = 0;
   while (tokenBucket.queue.length > 0 && canMakeRequest()) {
     const { fn, resolve, reject, username } = tokenBucket.queue.shift();
-    if (username) inflightUsernames.delete(username);
+    if (username) {
+      inflightUsernames.delete(username);
+      removePendingLookup(username);
+    }
     consumeToken();
     processed++;
     try {
@@ -378,6 +565,7 @@ async function getUserData(usernames) {
         // Drain tokens to 0 to stop new requests
         tokenBucket.tokens = 0;
         saveTokenBucket();
+        scheduleBackoffAlarms();
 
         rlog('warn', '429 cooldown set', { username: name, consecutive429, cooldownSec: backoffSec, rateLimitedUntil });
       } else if (status >= 500 || status === 0) {
@@ -535,6 +723,7 @@ function setMutationCooldown() {
   const backoffSec = Math.min(60 * Math.pow(2, consecutiveMutationLimited - 1), 5 * 60);
   mutationLimitedUntil = Date.now() + backoffSec * 1000;
   saveTokenBucket();
+  scheduleBackoffAlarms();
   rlog('warn', 'Mutation rate limit cooldown set', { consecutive: consecutiveMutationLimited, backoffSec, mutationLimitedUntil });
 }
 
@@ -544,6 +733,7 @@ function resetMutationCooldown() {
     consecutiveMutationLimited = 0;
     mutationLimitedUntil = 0;
     saveTokenBucket();
+    scheduleBackoffAlarms(); // Clear the alarm
   }
 }
 
@@ -1319,6 +1509,11 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       statsCache = { checkedToday: 0, date: today, hiddenToday: 0 };
       await saveStats();
     }
+  } else if (alarm.name === 'rateLimitBackoff' || alarm.name === 'mutationLimitBackoff') {
+    // Backoff expired - wake up and process queue
+    rlog('trace', 'Backoff alarm fired, processing queue', { alarm: alarm.name });
+    refillTokens();
+    await processQueue();
   }
 });
 
