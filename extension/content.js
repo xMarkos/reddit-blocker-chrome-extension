@@ -135,6 +135,31 @@
           }
         })();
         return true; // async response
+      case 'MANUAL_BLOCK':
+        // Response from background after manual block
+        (async () => {
+          try {
+            const { username, success, status, redditorId } = message;
+            rlog('info', 'Manual block response', { username, success, status });
+            if (success) {
+              // Find and collapse the post
+              for (const [post, data] of processedPosts) {
+                if (data.username === username) {
+                  // Apply manual block verdict locally
+                  applyVerdict(post, username, { verdict: 'manual', signals: ['manual'], score: 99 });
+                  showToast(`Blocked u/${username}`);
+                  break;
+                }
+              }
+            } else {
+              showToast(`Failed to block u/${username} (${status})`);
+            }
+          } catch (e) {
+            rlog('error', 'MANUAL_BLOCK response error', { error: e.message });
+          }
+        })();
+        sendResponse({ success: true });
+        return true;
     }
     sendResponse({ success: true });
     return true;
@@ -178,6 +203,112 @@
 
     rlog('debug', 'MutationObserver started on document.body');
   }
+
+  // Detect and inject "Block u/NAME" into post overflow menu (r/popular only)
+  function setupOverflowMenuBlock() {
+    if (!isPopular()) return;
+
+    // Click listener on overflow menu triggers
+    document.body.addEventListener('click', async (e) => {
+      const trigger = e.target.closest('shreddit-post-overflow-menu');
+      if (!trigger) return;
+
+      // Wait for menu to open (lazy-loaded)
+      setTimeout(() => injectBlockMenuItem(trigger), 50);
+    }, true); // capture phase to catch before menu opens
+
+    // Also catch via MutationObserver for programmatic opens
+    const menuObserver = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'SHREDDIT-POST-OVERFLOW-MENU') {
+            setTimeout(() => injectBlockMenuItem(node), 50);
+          }
+        }
+      }
+    });
+    menuObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function injectBlockMenuItem(overflowMenu) {
+    if (!isPopular()) return;
+
+    // Find the parent shreddit-post to get author info
+    const post = overflowMenu.closest('shreddit-post');
+    if (!post) {
+      rlog('trace', 'Overflow menu: no parent shreddit-post found');
+      return;
+    }
+
+    const author = post.getAttribute('author');
+    const authorId = post.getAttribute('author-id'); // t2_...
+    if (!author || author === '[deleted]' || author === '[removed]') {
+      rlog('trace', 'Overflow menu: invalid author', { author });
+      return;
+    }
+
+    // Reach into shadowRoot for the menu list
+    let shadowRoot = overflowMenu.shadowRoot;
+    if (!shadowRoot) {
+      rlog('trace', 'Overflow menu: no shadowRoot');
+      return;
+    }
+
+    // Probe for menu list in order: faceplate-menu, rpl-menu, ul[role=menu]
+    let menuList = shadowRoot.querySelector('faceplate-menu') ||
+                   shadowRoot.querySelector('rpl-menu') ||
+                   shadowRoot.querySelector('ul[role=menu]');
+    if (!menuList) {
+      rlog('trace', 'Overflow menu: no menu list found');
+      return;
+    }
+
+    // Check if already injected
+    if (menuList.querySelector('[data-rrg-menu="1"]')) {
+      rlog('trace', 'Overflow menu: already injected', { author });
+      return;
+    }
+
+    // Create the block menu item
+    const item = document.createElement('faceplate-menu-item');
+    item.setAttribute('slot', 'overflow');
+    item.className = 'rrg-menu-block';
+    item.setAttribute('data-rrg-menu', '1');
+    item.textContent = `Block u/${author}`;
+    item.setAttribute('role', 'menuitem');
+    item.tabIndex = -1;
+
+    // Click handler
+    item.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+
+      // Close the menu
+      overflowMenu.close?.();
+
+      // Send MANUAL_BLOCK to background
+      sendMessage({
+        type: 'MANUAL_BLOCK',
+        username: author,
+        redditorId: authorId
+      }).then(response => {
+        if (response?.success) {
+          // Local collapse handled by MANUAL_BLOCK response handler
+        } else {
+          showToast(`Failed to block u/${author}`);
+        }
+      });
+
+      rlog('info', 'Manual block menu item clicked', { author, authorId });
+    });
+
+    // Append to menu
+    menuList.appendChild(item);
+    rlog('trace', 'Overflow menu: injected Block item', { author, authorId });
+  }
+
+  // Initialize overflow menu handler
+  setupOverflowMenuBlock();
 
   let processDebounceTimer = null;
   function debounceProcessPosts() {

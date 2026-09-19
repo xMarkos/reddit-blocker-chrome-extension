@@ -311,3 +311,29 @@ shreddit-comment .rrg-author-link,
 shreddit-post-detail .rrg-author-link {
   font-size: inherit !important;
 }
+
+/* Manual block menu item in overflow menu */
+.rrg-menu-block {
+  display: flex !important;
+  align-items: center !important;
+  width: 100% !important;
+  padding: 8px 16px !important;
+  font: inherit !important;
+  color: inherit !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  cursor: pointer !important;
+  text-align: left !important;
+  transition: background 0.1s !important;
+}
+
+.rrg-menu-block:hover {
+  background: var(--rpb-neutral-10, rgba(0,0,0,0.04)) !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  .rrg-menu-block:hover {
+    background: var(--rpb-neutral-90, rgba(255,255,255,0.06)) !important;
+  }
+}

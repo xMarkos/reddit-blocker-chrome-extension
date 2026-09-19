@@ -866,6 +866,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        case 'MANUAL_BLOCK': {
+          const { username, redditorId } = message;
+          rlog('info', 'Manual block requested', { username, redditorId });
+
+          const result = await blockUserGraphQL(username, redditorId);
+          if (result.success) {
+            // Log as manual verdict for kill-switch/restore
+            await logAction(username, ['manual'], 'manual', 'manual');
+            // Update stats
+            statsCache.checkedToday++;
+            statsCache.hiddenToday++;
+            await saveStats();
+            rlog('info', 'Manual block succeeded', { username, redditorId });
+            sendResponse({ success: true, username, redditorId, status: result.status });
+          } else {
+            rlog('warn', 'Manual block failed', { username, redditorId, status: result.status });
+            sendResponse({ success: false, username, redditorId, status: result.status });
+          }
+          break;
+        }
+
         default:
           sendResponse({ error: 'Unknown message type' });
       }
