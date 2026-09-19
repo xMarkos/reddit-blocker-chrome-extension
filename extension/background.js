@@ -1,6 +1,8 @@
 // Background service worker for Reddit Repost Guard
 // Handles all network requests, rate limiting, caching, and blocking
 
+importScripts('db.js');
+
 const STORAGE_KEYS = {
   USERS: 'users',
   VERDICTS: 'verdicts',
@@ -91,7 +93,11 @@ function rlog(level, ...args) {
 
 async function init() {
   try {
-    const data = await chrome.storage.local.get([
+    // One-time migration from chrome.storage.local to IndexedDB
+    await DB.migrateFromChromeStorage();
+
+    // Load initial data from IndexedDB
+    const data = await DB.kvGetMultiple([
       STORAGE_KEYS.TOKEN_BUCKET,
       STORAGE_KEYS.ALLOWLIST,
       STORAGE_KEYS.SETTINGS,
@@ -162,19 +168,23 @@ async function init() {
 
 async function loadCaches() {
   try {
-    const data = await chrome.storage.local.get([STORAGE_KEYS.USERS, STORAGE_KEYS.VERDICTS]);
+    // Load from IndexedDB with TTL filtering
+    const [usersData, verdictsData] = await Promise.all([
+      DB.usersGetAll(),
+      DB.verdictsGetAll()
+    ]);
     const now = Date.now();
 
-    if (data[STORAGE_KEYS.USERS]) {
-      for (const [name, entry] of Object.entries(data[STORAGE_KEYS.USERS])) {
+    if (usersData) {
+      for (const [name, entry] of Object.entries(usersData)) {
         if (now - entry.ts < CACHE_TTL.users) {
           userCache.set(name.toLowerCase(), entry);
         }
       }
     }
 
-    if (data[STORAGE_KEYS.VERDICTS]) {
-      for (const [name, entry] of Object.entries(data[STORAGE_KEYS.VERDICTS])) {
+    if (verdictsData) {
+      for (const [name, entry] of Object.entries(verdictsData)) {
         if (now - entry.ts < CACHE_TTL.verdicts) {
           verdictCache.set(name.toLowerCase(), entry);
         }
@@ -199,7 +209,7 @@ async function saveTokenBucket() {
       consecutiveMutationLimited,
       queueDepth: tokenBucket.queue.length
     };
-    await chrome.storage.local.set({ [STORAGE_KEYS.TOKEN_BUCKET]: toStore });
+    await DB.kvSet(STORAGE_KEYS.TOKEN_BUCKET, toStore);
   } catch (e) {
     rlog('error', 'Save token bucket error:', e);
   }
@@ -211,7 +221,7 @@ async function savePendingLookups() {
     // Cap at maxQueueSize, dedupe
     const unique = [...new Set(pendingLookups)].slice(0, TOKEN_BUCKET_CONFIG.maxQueueSize);
     pendingLookups = unique;
-    await chrome.storage.local.set({ [STORAGE_KEYS.PENDING_LOOKUPS]: pendingLookups });
+    await DB.kvSet(STORAGE_KEYS.PENDING_LOOKUPS, pendingLookups);
   } catch (e) {
     rlog('error', 'Save pending lookups error:', e);
   }
@@ -606,10 +616,7 @@ async function getUserData(usernames) {
 
 async function saveUsersCache(updates) {
   try {
-    const data = await chrome.storage.local.get([STORAGE_KEYS.USERS]);
-    const existing = data[STORAGE_KEYS.USERS] || {};
-    const merged = { ...existing, ...updates };
-    await chrome.storage.local.set({ [STORAGE_KEYS.USERS]: merged });
+    await DB.usersPutMultiple(updates);
   } catch (e) {
     rlog('error', 'Save users cache error:', e);
   }
@@ -617,10 +624,7 @@ async function saveUsersCache(updates) {
 
 async function saveVerdictCache(updates) {
   try {
-    const data = await chrome.storage.local.get([STORAGE_KEYS.VERDICTS]);
-    const existing = data[STORAGE_KEYS.VERDICTS] || {};
-    const merged = { ...existing, ...updates };
-    await chrome.storage.local.set({ [STORAGE_KEYS.VERDICTS]: merged });
+    await DB.verdictsPutMultiple(updates);
   } catch (e) {
     rlog('error', 'Save verdicts cache error:', e);
   }
@@ -1035,14 +1039,7 @@ async function unmuteSubredditGraphQLContentScript(subredditId, csrfToken) {
 
 async function logAction(username, signals, mode, verdict) {
   try {
-    const data = await chrome.storage.local.get([STORAGE_KEYS.BLOCKLOG]);
-    let log = data[STORAGE_KEYS.BLOCKLOG] || [];
-
-    log.unshift({ user: username, signals, mode, verdict, timestamp: Date.now() });
-
-    if (log.length > BLOCKLOG_MAX) log = log.slice(0, BLOCKLOG_MAX);
-
-    await chrome.storage.local.set({ [STORAGE_KEYS.BLOCKLOG]: log });
+    await DB.blocklogAdd({ user: username, signals, mode, verdict, timestamp: Date.now() });
 
     // Only count watch/soft/hard as "hidden" — allow/restored are not hidden
     if (['watch', 'soft', 'hard'].includes(verdict)) {
@@ -1050,7 +1047,7 @@ async function logAction(username, signals, mode, verdict) {
       await saveStats();
     }
 
-    await checkKillSwitch(log);
+    await checkKillSwitch(await DB.blocklogGetAll());
   } catch (e) {
     rlog('error', 'Log action error:', e);
   }
@@ -1074,7 +1071,7 @@ async function checkKillSwitch(log) {
 
 async function saveSettings() {
   try {
-    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: settingsCache });
+    await DB.kvSet(STORAGE_KEYS.SETTINGS, settingsCache);
   } catch (e) {
     rlog('error', 'Save settings error:', e);
   }
@@ -1082,7 +1079,7 @@ async function saveSettings() {
 
 async function saveStats() {
   try {
-    await chrome.storage.local.set({ [STORAGE_KEYS.STATS]: statsCache });
+    await DB.kvSet(STORAGE_KEYS.STATS, statsCache);
   } catch (e) {
     rlog('error', 'Save stats error:', e);
   }
@@ -1090,7 +1087,7 @@ async function saveStats() {
 
 async function saveAllowlist() {
   try {
-    await chrome.storage.local.set({ [STORAGE_KEYS.ALLOWLIST]: Array.from(allowlistCache) });
+    await DB.kvSet(STORAGE_KEYS.ALLOWLIST, Array.from(allowlistCache));
   } catch (e) {
     rlog('error', 'Save allowlist error:', e);
   }
@@ -1098,7 +1095,7 @@ async function saveAllowlist() {
 
 async function saveMutedSubs() {
   try {
-    await chrome.storage.local.set({ [STORAGE_KEYS.MUTED_SUBS]: Array.from(mutedSubsCache.values()) });
+    await DB.kvSet(STORAGE_KEYS.MUTED_SUBS, Array.from(mutedSubsCache.values()));
   } catch (e) {
     rlog('error', 'Save muted subs error:', e);
   }
@@ -1278,8 +1275,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'GET_BLOCKLOG': {
-          const data = await chrome.storage.local.get([STORAGE_KEYS.BLOCKLOG]);
-          sendResponse({ log: data[STORAGE_KEYS.BLOCKLOG] || [] });
+          const log = await DB.blocklogGetAll();
+          sendResponse({ log });
           break;
         }
 
@@ -1294,21 +1291,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'EXPORT_DATA': {
-          const data = await chrome.storage.local.get(null);
+          const data = await DB.exportAllData();
           sendResponse({ data });
           break;
         }
 
         case 'IMPORT_DATA': {
-          await chrome.storage.local.set(message.data);
+          await DB.importAllData(message.data);
           await loadCaches();
-          const allowlistData = await chrome.storage.local.get([STORAGE_KEYS.ALLOWLIST]);
-          if (allowlistData[STORAGE_KEYS.ALLOWLIST]) {
-            allowlistCache = new Set(allowlistData[STORAGE_KEYS.ALLOWLIST]);
+          const allowlistData = await DB.kvGet('allowlist');
+          if (allowlistData) {
+            allowlistCache = new Set(allowlistData);
           }
-          const settingsData = await chrome.storage.local.get([STORAGE_KEYS.SETTINGS]);
-          if (settingsData[STORAGE_KEYS.SETTINGS]) {
-            settingsCache = { ...DEFAULT_SETTINGS, ...settingsData[STORAGE_KEYS.SETTINGS] };
+          const settingsData = await DB.kvGet('settings');
+          if (settingsData) {
+            settingsCache = { ...DEFAULT_SETTINGS, ...settingsData };
           }
           sendResponse({ success: true });
           break;
@@ -1318,7 +1315,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           userCache.clear();
           verdictCache.clear();
           inflightUsernames.clear();
-          await chrome.storage.local.remove([STORAGE_KEYS.USERS, STORAGE_KEYS.VERDICTS]);
+          await Promise.all([
+            DB.usersClear(),
+            DB.verdictsClear()
+          ]);
           rlog('info', 'Caches cleared');
           sendResponse({ success: true });
           break;

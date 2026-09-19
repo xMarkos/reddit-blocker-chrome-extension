@@ -402,15 +402,11 @@ async function saveAllowlist() {
     type: 'ADD_ALLOWLIST',
     username: ''
   });
-  await chrome.storage.local.set({ allowlist: Array.from(allowlist) });
+  await DB.kvSet('allowlist', Array.from(allowlist));
 }
 
 async function saveMutedSubs() {
-  await sendMessage({
-    type: 'UNMUTE_SUB',
-    subredditId: '',
-    subredditName: ''
-  });
+  await DB.kvSet('mutedSubs', mutedSubs);
 }
 
 function setupEventListeners() {
@@ -438,7 +434,7 @@ function setupEventListeners() {
 
   document.getElementById('clearLogBtn').addEventListener('click', async () => {
     if (!confirm('Clear entire action log? This cannot be undone.')) return;
-    await chrome.storage.local.set({ blocklog: [] });
+    await DB.blocklogClear();
     await loadAllData();
     renderLog();
   });
@@ -473,7 +469,7 @@ function setupEventListeners() {
     const textarea = document.getElementById('importTextarea');
     try {
       const data = JSON.parse(textarea.value);
-      await sendMessage({ type: 'IMPORT_DATA', data });
+      await DB.importAllData(data);
       await loadAllData();
       renderAll();
       alert('Import successful!');
@@ -492,7 +488,7 @@ function setupEventListeners() {
   document.getElementById('resetAllBtn').addEventListener('click', async () => {
     if (!confirm('RESET EVERYTHING? This deletes all settings, allowlist, logs, and caches. Cannot be undone.')) return;
     if (!confirm('Are you absolutely sure?')) return;
-    await chrome.storage.local.clear();
+    await DB.clearAllData();
     await loadAllData();
     renderAll();
     alert('All data reset to defaults.');
@@ -500,7 +496,7 @@ function setupEventListeners() {
 }
 
 async function exportData() {
-  const data = await chrome.storage.local.get(null);
+  const data = await DB.exportAllData();
   return data;
 }
 
