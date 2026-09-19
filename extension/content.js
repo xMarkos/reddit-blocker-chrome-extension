@@ -126,9 +126,21 @@
               body: JSON.stringify(body)
             });
             const data = await response.json();
+
+            // Detect GraphQL rate limit (200 with errors.extensions.code === "RATE_LIMITED")
+            const isRateLimited = data?.errors?.some?.(err =>
+              err.extensions?.code === 'RATE_LIMITED' ||
+              (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
+            );
+
             const success = response.ok && !data.errors;
-            rlog('info', 'Content script GraphQL block result', { username, redditorId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
-            sendResponse({ success, status: response.status });
+            if (isRateLimited) {
+              rlog('warn', 'GraphQL rate limited (200) in content script', { username, redditorId, errors: data.errors });
+              sendResponse({ success: false, status: response.status, rateLimited: true });
+            } else {
+              rlog('info', 'Content script GraphQL block result', { username, redditorId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+              sendResponse({ success, status: response.status });
+            }
           } catch (e) {
             rlog('error', 'Content script GraphQL block error', { username: message.username, error: e.message });
             sendResponse({ success: false, error: e.message });
@@ -139,8 +151,8 @@
         // Response from background after manual block
         (async () => {
           try {
-            const { username, success, status, redditorId } = message;
-            rlog('info', 'Manual block response', { username, success, status });
+            const { username, success, status, redditorId, rateLimited, retrySec } = message;
+            rlog('info', 'Manual block response', { username, success, status, rateLimited, retrySec });
             if (success) {
               // Find and collapse the post
               for (const [post, data] of processedPosts) {
@@ -151,6 +163,9 @@
                   break;
                 }
               }
+            } else if (rateLimited) {
+              const wait = retrySec ? `${retrySec}s` : 'a moment';
+              showToast(`Rate limited. Try again in ${wait}.`);
             } else {
               showToast(`Failed to block u/${username} (${status})`);
             }
@@ -269,13 +284,21 @@
       return;
     }
 
-    // Create native clone structure:
+    // Create native clone structure matching exact outerHTML spec:
     // <li rpl class="relative list-none mt-0" role="presentation" data-rrg-menu="1">
-    //   <div role="menuitem" tabindex="-1" class="flex justify-between relative px-md gap-xs cursor-pointer py-2xs -outline-offset-1" style="padding-inline-end:16px">
-    //     <span class="flex items-center justify-center text-neutral-content-weak" aria-hidden="true">
-    //       <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>
+    //   <div role="menuitem" tabindex="-1" class="text-secondary-plain hover:text-secondary-plain-hover active:bg-interactive-pressed hover:bg-neutral-background-hover hover:no-underline cursor-pointer flex justify-between relative px-md gap-xs py-2xs -outline-offset-1" style="padding-inline-end:16px">
+    //     <span class="flex items-center gap-xs min-w-0 shrink">
+    //       <span class="flex shrink-0 items-center justify-center h-xl w-xl text-20 leading-4" aria-hidden="true">
+    //         <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>
+    //       </span>
+    //       <span class="flex flex-col justify-center min-w-0 shrink py-[0.375rem]">
+    //         <span class="text-body-2">Block u/NAME</span>
+    //         <span class="text-caption-1 text-secondary-plain-weak"></span>
+    //       </span>
     //     </span>
-    //     <span class="text-body-2 font-normal">Block u/NAME</span>
+    //     <span class="flex items-center shrink-0">
+    //       <span class="flex items-center justify-center h-lg"></span>
+    //     </span>
     //   </div>
     // </li>
 
@@ -288,22 +311,46 @@
     const div = document.createElement('div');
     div.setAttribute('role', 'menuitem');
     div.tabIndex = -1;
-    div.className = 'flex justify-between relative px-md gap-xs cursor-pointer py-2xs -outline-offset-1';
+    // Full native classes for color/hover/active states + layout
+    div.className = 'text-secondary-plain hover:text-secondary-plain-hover active:bg-interactive-pressed hover:bg-neutral-background-hover hover:no-underline cursor-pointer flex justify-between relative px-md gap-xs py-2xs -outline-offset-1';
     div.style.paddingInlineEnd = '16px';
 
-    // Icon span
+    // Outer wrapper span
+    const outerSpan = document.createElement('span');
+    outerSpan.className = 'flex items-center gap-xs min-w-0 shrink';
+
+    // Icon span with exact native sizing
     const iconSpan = document.createElement('span');
-    iconSpan.className = 'flex items-center justify-center text-neutral-content-weak';
+    iconSpan.className = 'flex shrink-0 items-center justify-center h-xl w-xl text-20 leading-4';
     iconSpan.setAttribute('aria-hidden', 'true');
     iconSpan.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2v2h8v1h-2v4h1c.9 0 1.65.58 1.9 1.39l2.36 2.36c.26.81.26 1.79 0 2.54l-2.36 2.36z"/></svg>`;
 
-    // Label span
+    // Label stack: flex-col with text-body-2 label + empty text-caption-1
+    const labelStack = document.createElement('span');
+    labelStack.className = 'flex flex-col justify-center min-w-0 shrink py-[0.375rem]';
+
     const labelSpan = document.createElement('span');
-    labelSpan.className = 'text-body-2 font-normal';
+    labelSpan.className = 'text-body-2';
     labelSpan.textContent = `Block u/${author}`;
 
-    div.appendChild(iconSpan);
-    div.appendChild(labelSpan);
+    const emptyCaption = document.createElement('span');
+    emptyCaption.className = 'text-caption-1 text-secondary-plain-weak';
+
+    labelStack.appendChild(labelSpan);
+    labelStack.appendChild(emptyCaption);
+
+    outerSpan.appendChild(iconSpan);
+    outerSpan.appendChild(labelStack);
+
+    // Trailing span with h-lg
+    const trailingSpan = document.createElement('span');
+    trailingSpan.className = 'flex items-center shrink-0';
+    const trailingInner = document.createElement('span');
+    trailingInner.className = 'flex items-center justify-center h-lg';
+    trailingSpan.appendChild(trailingInner);
+
+    div.appendChild(outerSpan);
+    div.appendChild(trailingSpan);
     li.appendChild(div);
 
     // Click + keyboard handler on the div

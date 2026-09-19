@@ -45,6 +45,10 @@ const TOKEN_BUCKET_CONFIG = {
 let rateLimitedUntil = 0;
 let consecutive429 = 0;
 
+// GraphQL mutation rate limit state (for 200-embedded rate limits)
+let mutationLimitedUntil = 0;
+let consecutiveMutationLimited = 0;
+
 const CACHE_TTL = {
   users: 7 * 24 * 60 * 60 * 1000, // 7 days
   verdicts: 30 * 24 * 60 * 60 * 1000 // 30 days
@@ -93,6 +97,9 @@ async function init() {
       // Restore 429 backoff state
       rateLimitedUntil = tokenBucket.rateLimitedUntil || 0;
       consecutive429 = tokenBucket.consecutive429 || 0;
+      // Restore mutation rate limit state
+      mutationLimitedUntil = tokenBucket.mutationLimitedUntil || 0;
+      consecutiveMutationLimited = tokenBucket.consecutiveMutationLimited || 0;
     }
 
     if (data[STORAGE_KEYS.ALLOWLIST]) {
@@ -155,8 +162,8 @@ async function loadCaches() {
 
 async function saveTokenBucket() {
   try {
-    // Persist 429 backoff state in tokenBucket
-    const toStore = { ...tokenBucket, rateLimitedUntil, consecutive429 };
+    // Persist 429 backoff state and mutation rate limit state in tokenBucket
+    const toStore = { ...tokenBucket, rateLimitedUntil, consecutive429, mutationLimitedUntil, consecutiveMutationLimited };
     await chrome.storage.local.set({ [STORAGE_KEYS.TOKEN_BUCKET]: toStore });
   } catch (e) {
     rlog('error', 'Save token bucket error:', e);
@@ -510,9 +517,48 @@ async function getAuthorId(username) {
   return null;
 }
 
+// Check if we're in mutation cooldown
+function isMutationLimited() {
+  return Date.now() < mutationLimitedUntil;
+}
+
+// Set mutation cooldown with exponential backoff
+function setMutationCooldown() {
+  consecutiveMutationLimited++;
+  const backoffSec = Math.min(60 * Math.pow(2, consecutiveMutationLimited - 1), 5 * 60);
+  mutationLimitedUntil = Date.now() + backoffSec * 1000;
+  saveTokenBucket();
+  rlog('warn', 'Mutation rate limit cooldown set', { consecutive: consecutiveMutationLimited, backoffSec, mutationLimitedUntil });
+}
+
+// Reset mutation cooldown on success
+function resetMutationCooldown() {
+  if (consecutiveMutationLimited > 0) {
+    consecutiveMutationLimited = 0;
+    mutationLimitedUntil = 0;
+    saveTokenBucket();
+  }
+}
+
+// Detect GraphQL rate limit error in response
+function isGraphQLRateLimited(data) {
+  if (!data?.errors || !Array.isArray(data.errors)) return false;
+  return data.errors.some(err =>
+    err.extensions?.code === 'RATE_LIMITED' ||
+    (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
+  );
+}
+
 // GraphQL block via /svc/shreddit/graphql
 // Tries SW fetch first; if 403 HTML (Origin mismatch), falls back to content script same-origin fetch
 async function blockUserGraphQL(username, redditorId) {
+  // Check mutation cooldown
+  if (isMutationLimited()) {
+    const retrySec = Math.ceil((mutationLimitedUntil - Date.now()) / 1000);
+    rlog('warn', 'Manual block skipped: mutation cooldown active', { username, redditorId, retrySec });
+    return { success: false, status: 'mutation_cooldown', rateLimited: true, retrySec };
+  }
+
   const csrfToken = latestCsrfToken;
   if (!csrfToken) {
     rlog('warn', 'No csrfToken available for GraphQL block', { username, redditorId });
@@ -541,8 +587,17 @@ async function blockUserGraphQL(username, redditorId) {
       body: JSON.stringify(body)
     });
     const data = await response.json();
+
+    // Check for GraphQL rate limit (200 with errors.extensions.code === "RATE_LIMITED")
+    if (isGraphQLRateLimited(data)) {
+      rlog('warn', 'GraphQL rate limited (200)', { username, redditorId, errors: data.errors });
+      setMutationCooldown();
+      return { success: false, status: response.status, rateLimited: true, retrySec: Math.ceil((mutationLimitedUntil - Date.now()) / 1000) };
+    }
+
     const success = response.ok && !data.errors;
     if (success) {
+      resetMutationCooldown();
       rlog('info', 'GraphQL block succeeded (SW)', { username, redditorId });
       return { success: true, status: response.status };
     }
@@ -576,8 +631,9 @@ async function blockUserGraphQLContentScript(username, redditorId, csrfToken) {
         rlog('info', 'GraphQL block succeeded (content script)', { username, redditorId, status: response.status });
         resolve({ success: true, status: response.status });
       } else {
-        rlog('warn', 'GraphQL block failed (content script)', { username, redditorId, status: response.status, error: response.error });
-        resolve({ success: false, status: response.status || 'error' });
+        rlog('warn', 'GraphQL block failed (content script)', { username, redditorId, status: response.status, error: response.error, rateLimited: response.rateLimited });
+        // Pass through rateLimited and retrySec
+        resolve({ success: false, status: response.status || 'error', rateLimited: response.rateLimited, retrySec: response.retrySec });
       }
     });
   });
@@ -881,8 +937,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             rlog('info', 'Manual block succeeded', { username, redditorId });
             sendResponse({ success: true, username, redditorId, status: result.status });
           } else {
-            rlog('warn', 'Manual block failed', { username, redditorId, status: result.status });
-            sendResponse({ success: false, username, redditorId, status: result.status });
+            rlog('warn', 'Manual block failed', { username, redditorId, status: result.status, rateLimited: result.rateLimited });
+            // Pass through rateLimited and retrySec for friendly toast
+            sendResponse({ success: false, username, redditorId, status: result.status, rateLimited: result.rateLimited, retrySec: result.retrySec });
           }
           break;
         }
