@@ -35,3 +35,10 @@ No npm / build. Test by loading unpacked:
 - Throttle compliance is mandatory — never re-fetch a user within 24h TTL, batch names, 1 batch/sec max.
 - Copy edits must not change layout intent; visual changes go through designer lane.
 - Before broad refactors, check Background Job Board for active `extension/` writers.
+
+## Git (user-approved)
+
+- Commit straight to `master`, no branches, no PRs. Keep history simple and clean.
+- Commit after each implemented feature or bug fix (orchestrator or lane owner runs the commit once the lane's verification passes).
+- Before committing: `git status` + `git diff --stat` + `git log --oneline -5`. Stage only intended files (`git add <paths>`); never `git add -A` while another lane owns `extension/` — check the Background Job Board first.
+- Never commit secrets or local-only artifacts.
