@@ -411,7 +411,7 @@ function renderLog() {
         <td class="log-time">${time}</td>
         <td class="log-actions">
           ${displayVerdict !== 'restored' && displayVerdict !== 'allow' ?
-            `<button class="btn btn-secondary btn-sm" data-restore="${escapeHtml(entry.user)}" title="Restore user">Restore</button>` : ''}
+            `<button class="btn btn-secondary btn-sm" data-restore="${escapeHtml(entry.user)}" title="Show this post and stop hiding this user's future posts. This action is logged.">Restore</button>` : ''}
         </td>
       </tr>
     `;

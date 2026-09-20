@@ -1104,8 +1104,8 @@
       <div class="rrg-placeholder-content">
         <span class="rrg-placeholder-text">Hidden: suspected repost bot (${escapeAttr(username)})</span>
         <div class="rrg-placeholder-actions">
-          <button class="${CLASSES.UNHIDE_BTN}" data-username="${escapeAttr(username)}">Unhide</button>
-          <button class="${CLASSES.UNDO_BTN}" data-username="${escapeAttr(username)}">Undo</button>
+          <button class="${CLASSES.UNHIDE_BTN}" data-username="${escapeAttr(username)}" title="Show this post and stop hiding this user's future posts. This action is logged.">Show &amp; restore</button>
+          <button class="${CLASSES.UNDO_BTN}" data-username="${escapeAttr(username)}" title="Add to allowlist — this user will never be flagged again">Not a bot</button>
         </div>
         <div class="rrg-placeholder-reason">${buildReasonText(verdict)}</div>
       </div>
@@ -1142,7 +1142,8 @@
     const unhideBtn = document.createElement('button');
     unhideBtn.className = CLASSES.UNHIDE_BTN;
     unhideBtn.dataset.username = username;
-    unhideBtn.textContent = 'Unhide';
+    unhideBtn.textContent = 'Show \u0026 restore';
+    unhideBtn.title = "Show this post and stop hiding this user\u2019s future posts. This action is logged.";
     Object.assign(unhideBtn.style, {
       padding: '8px 16px',
       border: 'none',
@@ -1161,7 +1162,8 @@
     const undoBtn = document.createElement('button');
     undoBtn.className = CLASSES.UNDO_BTN;
     undoBtn.dataset.username = username;
-    undoBtn.textContent = 'Undo';
+    undoBtn.textContent = 'Not a bot';
+    undoBtn.title = 'Add to allowlist \u2014 this user will never be flagged again';
     Object.assign(undoBtn.style, {
       padding: '8px 16px',
       border: 'none',
