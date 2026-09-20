@@ -32,7 +32,8 @@ const DEFAULT_SETTINGS = {
   paused: false,
   logLevel: 'info',
   hiddenPostDisplay: 'placeholder', // 'placeholder' (collapsed tile with Show&restore/Not-a-bot) or 'gone' (display:none, no placeholder)
-  customCss: ''                    // user override CSS injected after built-in styles (targets .rrg-* classes)
+  customCss: '',                    // user override CSS injected after built-in styles (targets .rrg-* classes)
+  subFilterPatterns: ''             // newline-separated regex patterns to filter subreddits locally (case-insensitive)
 };
 
 // Token bucket config:

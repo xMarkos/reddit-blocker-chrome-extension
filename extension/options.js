@@ -159,7 +159,8 @@ function getDefaultSettings() {
     paused: false,
     logLevel: 'info',
     hiddenPostDisplay: 'placeholder',
-    customCss: ''
+    customCss: '',
+    subFilterPatterns: ''
   };
 }
 
@@ -168,6 +169,7 @@ function renderAll() {
   renderToggles();
   renderDisplaySettings();
   renderCustomCss();
+  renderSubFilterPatterns();
   renderLogLevel();
   renderAllowlist();
   renderMutedSubs();
@@ -261,6 +263,22 @@ function renderCustomCss() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       settings.customCss = textarea.value;
+      await saveSettings();
+    }, 400);
+  });
+}
+
+function renderSubFilterPatterns() {
+  const textarea = document.getElementById('subFilterPatternsTextarea');
+  if (!textarea) return;
+
+  textarea.value = settings.subFilterPatterns || '';
+
+  let saveTimer = null;
+  textarea.addEventListener('input', () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      settings.subFilterPatterns = textarea.value;
       await saveSettings();
     }, 400);
   });

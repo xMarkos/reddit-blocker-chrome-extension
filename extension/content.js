@@ -34,6 +34,7 @@
   let hiddenPostDisplay = 'placeholder';
   let linkOnlyModeLogged = false;
   const mutedSubsCache = new Map(); // subredditId -> {id, name, ts}
+  let subFilterPatterns = []; // compiled RegExp[] from settings.subFilterPatterns
 
   const CLASSES = {
     HIGHLIGHT: 'rrg-highlight',
@@ -55,9 +56,10 @@
         isEnabled = !settings.paused;
         currentLogLevel = settings.logLevel || 'info';
         hiddenPostDisplay = settings.hiddenPostDisplay || 'placeholder';
+        subFilterPatterns = compileSubFilterPatterns(settings.subFilterPatterns || '');
       }
 
-      rlog('info', 'Content script initialized', { mode: currentMode, logLevel: currentLogLevel, hiddenPostDisplay, url: location.href, isPopular: isPopular() });
+      rlog('info', 'Content script initialized', { mode: currentMode, logLevel: currentLogLevel, hiddenPostDisplay, subFilterPatterns: subFilterPatterns.length, url: location.href, isPopular: isPopular() });
 
       startObserver();
       await loadMutedSubs();
@@ -97,6 +99,36 @@
     }
   }
 
+  // Compile subreddit filter patterns from newline-separated string
+  function compileSubFilterPatterns(patternString) {
+    const patterns = [];
+    if (!patternString || !patternString.trim()) {
+      return patterns;
+    }
+    const lines = patternString.split('\n');
+    let validCount = 0;
+    let invalidCount = 0;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        // Match against bare subreddit name (no r/ prefix), case-insensitive
+        const regex = new RegExp(trimmed, 'i');
+        patterns.push({ regex, pattern: trimmed });
+        validCount++;
+      } catch (e) {
+        invalidCount++;
+        rlog('trace', 'Invalid subreddit filter pattern skipped', { pattern: trimmed, error: e.message });
+      }
+    }
+    if (invalidCount > 0) {
+      rlog('info', 'Subreddit filter patterns compiled', { valid: validCount, invalid: invalidCount });
+    } else if (validCount > 0) {
+      rlog('trace', 'Subreddit filter patterns compiled', { valid: validCount });
+    }
+    return patterns;
+  }
+
   function sendMessage(message) {
     return new Promise((resolve) => {
       chrome.runtime.sendMessage(message, (response) => {
@@ -118,7 +150,8 @@
         isEnabled = !settings.paused;
         currentLogLevel = settings.logLevel || 'info';
         hiddenPostDisplay = settings.hiddenPostDisplay || 'placeholder';
-        rlog('info', 'Settings updated from background', { mode: currentMode, logLevel: currentLogLevel, paused: settings.paused, hiddenPostDisplay });
+        subFilterPatterns = compileSubFilterPatterns(settings.subFilterPatterns || '');
+        rlog('info', 'Settings updated from background', { mode: currentMode, logLevel: currentLogLevel, paused: settings.paused, hiddenPostDisplay, subFilterPatterns: subFilterPatterns.length });
         applyCustomCss(settings.customCss || '');
         loadMutedSubs().then(() => reprocessVisiblePosts());
         break;
@@ -776,6 +809,7 @@
     const postElements = [];
     let skipped = 0;
     let mutedSkipped = 0;
+    let patternFiltered = 0;
 
     for (const post of posts) {
       if (processedPosts.has(post)) {
@@ -787,6 +821,26 @@
       const postSubId = post.getAttribute('subreddit-id');
       if (postSubId && isSubMuted(postSubId)) {
         mutedSkipped++;
+        continue;
+      }
+
+      // Skip posts matching subreddit filter patterns (local-only, no API calls)
+      const postSubName = post.getAttribute('subreddit-prefixed-name') || post.getAttribute('subreddit-name') || '';
+      const bareSubName = postSubName.replace(/^r\//, '');
+      let patternMatched = false;
+      if (bareSubName && subFilterPatterns.length > 0) {
+        for (const { regex, pattern } of subFilterPatterns) {
+          if (regex.test(bareSubName)) {
+            patternMatched = true;
+            // Apply muted verdict path locally - no API call, no verdict cache, no blocklog
+            applyVerdict(post, bareSubName, { verdict: 'muted', signals: [`subreddit_filter:${pattern}`], score: 99, subredditId: postSubId });
+            rlog('trace', 'Post hidden by subreddit filter pattern', { subreddit: bareSubName, pattern, postId: post.id });
+            break;
+          }
+        }
+      }
+      if (patternMatched) {
+        patternFiltered++;
         continue;
       }
 
@@ -804,7 +858,7 @@
       }
     }
 
-    rlog('debug', 'processVisiblePosts', { total: posts.length, new: usernames.length, skipped, mutedSkipped, usernames: usernames.slice(0, 10) });
+    rlog('debug', 'processVisiblePosts', { total: posts.length, new: usernames.length, skipped, mutedSkipped, patternFiltered, usernames: usernames.slice(0, 10) });
 
     if (usernames.length > 0) {
       checkUsers(usernames, postElements, authorIds);
@@ -898,6 +952,7 @@
         attachAuthorHoverCard(post, username, verdict);
         break;
       case 'hidden':
+      case 'muted':
         collapsePost(post, username, verdict);
         attachAuthorHoverCard(post, username, verdict);
         break;
@@ -1174,9 +1229,16 @@
       high_velocity: 'High velocity',
       link_heavy: 'Link-heavy',
       feed_repetition: 'Feed repetition',
-      generated_username: 'Suspicious username'
+      generated_username: 'Suspicious username',
+      muted_subreddit: 'Muted subreddit'
     };
-    return signals.map(s => signalLabels[s] || s).join(', ');
+    return signals.map(s => {
+      if (s.startsWith('subreddit_filter:')) {
+        const pattern = s.slice('subreddit_filter:'.length);
+        return `Subreddit filter: ${pattern}`;
+      }
+      return signalLabels[s] || s;
+    }).join(', ');
   }
 
   function showToast(message) {

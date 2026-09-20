@@ -749,6 +749,16 @@
 
     <div class="section-divider"></div>
 
+    <!-- Subreddit Filter Patterns -->
+    <section class="card">
+      <h2 class="card-title">Subreddit Filter Patterns</h2>
+      <p class="card-desc">Posts from subreddits matching these regex patterns are hidden locally (no API calls, no bot verdict). One pattern per line. Case-insensitive. Patterns match the bare subreddit name (no r/ prefix).</p>
+      <textarea id="subFilterPatternsTextarea" class="allowlist-input" style="width: 100%; min-height: 120px; font-family: 'SF Mono', Monaco, monospace; font-size: 12px; resize: vertical;" placeholder="india&#10;india$&#10;(foo|bar)&#10;^news$"></textarea>
+      <div style="margin-top: 8px; font-size: 12px; color: #888;">Examples: <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">india</code> (contains), <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">india$</code> (ends with), <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">(foo|bar)</code> (group), <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">^news$</code> (exact). Invalid patterns are skipped. Changes save automatically.</div>
+    </section>
+
+    <div class="section-divider"></div>
+
     <!-- Action Log -->
     <section class="card">
       <div class="allowlist-header">
