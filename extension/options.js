@@ -314,6 +314,24 @@ function renderLog() {
     return;
   }
 
+  // Ensure filter options: replace legacy soft/hard with 'hidden'
+  // Keep watch, allow, restored, hidden
+  const standardOptions = ['all', 'watch', 'hidden', 'allow', 'restored'];
+  for (const val of standardOptions) {
+    if (!verdictSelect.querySelector(`option[value="${val}"]`)) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = val.charAt(0).toUpperCase() + val.slice(1);
+      if (val === 'all') opt.textContent = 'All verdicts';
+      verdictSelect.appendChild(opt);
+    }
+  }
+  // Remove legacy soft/hard options if present
+  for (const val of ['soft', 'hard']) {
+    const legacyOpt = verdictSelect.querySelector(`option[value="${val}"]`);
+    if (legacyOpt) legacyOpt.remove();
+  }
+
   // Dynamically add "allow" option only if any logged entries have it
   const hasAllow = log.some(e => e.verdict === 'allow');
   const allowOpt = verdictSelect.querySelector('option[data-allow]');
@@ -327,10 +345,11 @@ function renderLog() {
     allowOpt.remove();
   }
 
-  // Filter
+  // Filter - map legacy soft/hard to hidden for matching
+  const mapVerdictForFilter = (v) => (v === 'soft' || v === 'hard') ? 'hidden' : v;
   const filtered = log.filter(entry => {
     if (logFilterText && !entry.user.toLowerCase().includes(logFilterText.toLowerCase())) return false;
-    if (logFilterVerdict !== 'all' && entry.verdict !== logFilterVerdict) return false;
+    if (logFilterVerdict !== 'all' && mapVerdictForFilter(entry.verdict) !== logFilterVerdict) return false;
     return true;
   });
 
@@ -347,6 +366,8 @@ function renderLog() {
       : (total === log.length ? '' : 'Showing ' + total + ' of ' + log.length);
   }
 
+  const mapVerdictForDisplay = (v) => (v === 'soft' || v === 'hard') ? 'hidden' : v;
+
   tbody.innerHTML = visible.map(entry => {
     const time = new Date(entry.timestamp).toLocaleString([], {
       month: 'short',
@@ -355,16 +376,17 @@ function renderLog() {
       minute: '2-digit'
     });
     const signals = (entry.signals || []).join(', ');
+    const displayVerdict = mapVerdictForDisplay(entry.verdict);
 
     return `
       <tr>
         <td class="log-user-cell">u/${escapeHtml(entry.user)}</td>
-        <td><span class="log-verdict-badge ${entry.verdict}">${entry.verdict}</span></td>
+        <td><span class="log-verdict-badge ${displayVerdict}">${displayVerdict}</span></td>
         <td class="log-signals" title="${escapeHtml(signals)}">${escapeHtml(signals)}</td>
         <td>${escapeHtml(entry.mode)}</td>
         <td class="log-time">${time}</td>
         <td class="log-actions">
-          ${entry.verdict !== 'restored' && entry.verdict !== 'allow' ?
+          ${displayVerdict !== 'restored' && displayVerdict !== 'allow' ?
             `<button class="btn btn-secondary btn-sm" data-restore="${escapeHtml(entry.user)}" title="Restore user">Restore</button>` : ''}
         </td>
       </tr>

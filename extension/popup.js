@@ -87,6 +87,11 @@ function renderStats(stats) {
   document.getElementById('statHidden').textContent = stats.hiddenToday || 0;
 }
 
+// Map legacy soft/hard verdicts to hidden for display
+function mapVerdictForDisplay(v) {
+  return (v === 'soft' || v === 'hard') ? 'hidden' : v;
+}
+
 // Render log
 function renderLog(log) {
   const container = document.getElementById('logList');
@@ -105,12 +110,13 @@ function renderLog(log) {
       month: 'short',
       day: 'numeric'
     });
+    const displayVerdict = mapVerdictForDisplay(entry.verdict);
 
     return `
-      <div class="log-item ${entry.verdict}">
+      <div class="log-item ${displayVerdict}">
         <span class="log-user">${escapeHtml(entry.user)}</span>
         <div class="log-meta">
-          <span class="log-verdict ${entry.verdict}">${entry.verdict}</span>
+          <span class="log-verdict ${displayVerdict}">${displayVerdict}</span>
           <span class="log-time">${date} ${time}</span>
         </div>
       </div>

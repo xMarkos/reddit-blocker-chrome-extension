@@ -187,10 +187,27 @@ async function loadCaches() {
     }
 
     if (verdictsData) {
+      const migratedEntries = {};
       for (const [name, entry] of Object.entries(verdictsData)) {
         if (now - entry.ts < CACHE_TTL.verdicts) {
-          verdictCache.set(name.toLowerCase(), entry);
+          // Migration: map legacy 'soft'/'hard' verdicts to 'hidden' with blockStatus unknown
+          // Retrospective honesty - outcome was never recorded
+          let migratedEntry = { ...entry };
+          if (entry.verdict === 'soft' || entry.verdict === 'hard') {
+            migratedEntry = {
+              ...entry,
+              verdict: 'hidden',
+              blockStatus: { state: 'unknown', ts: entry.ts }
+            };
+            migratedEntries[name.toLowerCase()] = migratedEntry;
+          }
+          verdictCache.set(name.toLowerCase(), migratedEntry);
         }
+      }
+      // Persist migrated entries back to IDB if any were migrated
+      if (Object.keys(migratedEntries).length > 0) {
+        await DB.verdictsPutMultiple(migratedEntries);
+        rlog('info', 'Migrated legacy soft/hard verdicts to hidden', { count: Object.keys(migratedEntries).length });
       }
     }
     rlog('debug', 'Caches loaded', { users: userCache.size, verdicts: verdictCache.size });
@@ -1046,8 +1063,9 @@ async function logAction(username, signals, mode, verdict) {
   try {
     await DB.blocklogAdd({ user: username, signals, mode, verdict, timestamp: Date.now() });
 
-    // Only count watch/soft/hard as "hidden" — allow/restored are not hidden
-    if (['watch', 'soft', 'hard'].includes(verdict)) {
+    // Only count watch/hidden as "hidden" — allow/restored are not hidden
+    // 'hidden' replaces soft+hard for local treatment
+    if (['watch', 'hidden'].includes(verdict)) {
       statsCache.hiddenToday++;
       await saveStats();
     }
@@ -1161,10 +1179,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             // 2. Cache-first: check verdictCache (already TTL-filtered at load, but double-check)
             const cachedVerdict = verdictCache.get(key);
             if (cachedVerdict && (now - cachedVerdict.ts) < CACHE_TTL.verdicts) {
-              rlog('trace', 'Cache hit, returning verdict', { username, verdict: cachedVerdict.verdict, signals: cachedVerdict.signals, ageMs: now - cachedVerdict.ts });
-              results[username] = cachedVerdict;
-              // Do NOT increment checkedToday on cache hit
-              continue;
+              // Retry path: for 'hidden' verdicts with failed blockStatus in hard mode, re-attempt block
+              // Only if not already blocked, not in daily cap cooldown, and not already inflight
+              const needsRetry = cachedVerdict.verdict === 'hidden' &&
+                cachedVerdict.blockStatus?.state === 'failed' &&
+                cachedVerdict.blockStatus?.status !== 'daily_cap' &&
+                settingsCache.mode === 'hard' &&
+                settingsCache.hardBlockEnabled &&
+                !inflightUsernames.has(key);
+
+              if (needsRetry) {
+                rlog('info', 'Retrying failed block for hidden verdict', { username, priorBlockStatus: cachedVerdict.blockStatus });
+                // Don't return cached - let it fall through to re-score and re-attempt block
+              } else {
+                rlog('trace', 'Cache hit, returning verdict', { username, verdict: cachedVerdict.verdict, signals: cachedVerdict.signals, ageMs: now - cachedVerdict.ts, blockStatus: cachedVerdict.blockStatus });
+                results[username] = cachedVerdict;
+                // Do NOT increment checkedToday on cache hit
+                continue;
+              }
             }
 
             // 3. Skip allowlisted/restored/no-data (these still go to verdictCache but not blocklog)
@@ -1194,41 +1226,64 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const { score, signals, allow } = scoreUser(data, feedRepetition[username] || 0);
 
             let verdict = 'allow';
+            let blockStatus = { state: 'not_attempted', ts: now };
             if (!allow && score >= settingsCache.thresholds.blockThreshold) {
               if (settingsCache.mode === 'watch') {
                 verdict = 'watch';
-              } else if (settingsCache.mode === 'soft') {
-                verdict = 'soft';
-              } else if (settingsCache.mode === 'hard' && settingsCache.hardBlockEnabled) {
-                verdict = 'hard';
-                // Attempt GraphQL block with authorId and csrfToken
-                const authorId = authorIds?.[username] || data.authorId || (await getAuthorId(username));
-                if (authorId) {
-                  const blockResult = await blockUserGraphQL(username, authorId);
-                  if (!blockResult.success) {
-                    rlog('warn', 'GraphQL block failed, local verdict remains hard', { username, redditorId: authorId, status: blockResult.status });
+              } else if (settingsCache.mode === 'soft' || (settingsCache.mode === 'hard' && settingsCache.hardBlockEnabled)) {
+                // Both soft and hard (with hardBlockEnabled) produce local 'hidden' treatment
+                verdict = 'hidden';
+                // Only attempt GraphQL block in hard mode with hardBlockEnabled
+                if (settingsCache.mode === 'hard' && settingsCache.hardBlockEnabled) {
+                  const authorId = authorIds?.[username] || data.authorId || (await getAuthorId(username));
+                  if (authorId) {
+                    const blockResult = await blockUserGraphQL(username, authorId);
+                    if (blockResult.success) {
+                      blockStatus = { state: 'blocked', ts: now, status: blockResult.status };
+                    } else {
+                      // Determine if it's a daily cap failure vs other failure
+                      const isDailyCap = blockResult.rateLimited &&
+                        (blockResult.retrySec && blockResult.retrySec > 300); // >5min suggests daily cap
+                      if (isDailyCap) {
+                        blockStatus = { state: 'failed', ts: now, status: 'daily_cap', retrySec: blockResult.retrySec };
+                        // Set long cooldown (~24h) for daily cap
+                        mutationLimitedUntil = Date.now() + 24 * 60 * 60 * 1000;
+                        consecutiveMutationLimited = 99; // sentinel for daily cap
+                        saveTokenBucket();
+                        scheduleBackoffAlarms();
+                        rlog('warn', 'Daily block cap hit, 24h cooldown set', { username, redditorId: authorId, retrySec: blockResult.retrySec });
+                      } else {
+                        blockStatus = { state: 'failed', ts: now, status: blockResult.status || 'error', retrySec: blockResult.retrySec };
+                      }
+                      rlog('warn', 'GraphQL block failed, local verdict hidden', { username, redditorId: authorId, status: blockResult.status, blockStatus });
+                    }
+                  } else {
+                    blockStatus = { state: 'failed', ts: now, status: 'no_authorId' };
+                    rlog('warn', 'No redditorId available for block, local verdict hidden', { username });
                   }
                 } else {
-                  rlog('warn', 'No redditorId available for block, local verdict remains hard', { username });
+                  // Soft mode or hard without hardBlockEnabled - no block attempt
+                  blockStatus = { state: 'not_attempted', ts: now };
                 }
-              } else {
-                verdict = 'soft';
               }
             }
 
-            const verdictEntry = { verdict, signals, score, ts: now };
+            const verdictEntry = { verdict, signals, score, ts: now, blockStatus };
 
             // 4. Transition-only logging: compare with prior cached verdict
+            // For 'hidden' verdicts, also consider blockStatus transition
             const prior = verdictCache.get(key);
+            const priorBlockStatus = prior?.blockStatus?.state;
             const shouldLog = !prior ||
               prior.verdict !== verdict ||
-              (['watch', 'soft', 'hard'].includes(verdict) && JSON.stringify(prior.signals) !== JSON.stringify(signals));
+              (['watch', 'hidden'].includes(verdict) && JSON.stringify(prior.signals) !== JSON.stringify(signals)) ||
+              (verdict === 'hidden' && priorBlockStatus && priorBlockStatus !== blockStatus.state);
 
             verdictCache.set(key, verdictEntry);
             await saveVerdictCache({ [key]: verdictEntry });
 
-            // 5. Only log to blocklog on transition AND only for watch/soft/hard (never allow/allowlisted/no_data)
-            if (shouldLog && ['watch', 'soft', 'hard'].includes(verdict)) {
+            // 5. Only log to blocklog on transition AND only for watch/hidden (never allow/allowlisted/no_data)
+            if (shouldLog && ['watch', 'hidden'].includes(verdict)) {
               await logAction(username, signals, settingsCache.mode, verdict);
             } else if (shouldLog) {
               rlog('trace', 'Transition but verdict not loggable', { username, verdict, prior: prior?.verdict });

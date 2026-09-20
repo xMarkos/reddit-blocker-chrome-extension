@@ -864,11 +864,7 @@
         highlightPost(post, username, verdict);
         attachAuthorHoverCard(post, username, verdict);
         break;
-      case 'soft':
-        collapsePost(post, username, verdict);
-        attachAuthorHoverCard(post, username, verdict);
-        break;
-      case 'hard':
+      case 'hidden':
         collapsePost(post, username, verdict);
         attachAuthorHoverCard(post, username, verdict);
         break;
@@ -1053,7 +1049,7 @@
         <span class="rrg-placeholder-text">Hidden: suspected repost bot (${username})</span>
         <div class="rrg-placeholder-actions">
           <button class="${CLASSES.UNHIDE_BTN}" data-username="${username}">Unhide</button>
-          ${verdict.verdict === 'soft' ? `<button class="${CLASSES.UNDO_BTN}" data-username="${username}">Undo</button>` : ''}
+          <button class="${CLASSES.UNDO_BTN}" data-username="${username}">Undo</button>
         </div>
         <div class="rrg-placeholder-reason">${buildReasonText(verdict)}</div>
       </div>
