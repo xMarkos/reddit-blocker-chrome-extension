@@ -676,6 +676,30 @@
       <h2 class="card-title">Behavior</h2>
       <p class="card-desc">Configure extension behavior and blocking.</p>
       <div class="toggle-group" id="togglesContainer"></div>
+
+      <div class="section-divider" style="margin: 20px 0;"></div>
+
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-name">Hidden Post Display</div>
+          <div class="toggle-desc">How hidden posts appear in the feed. "Placeholder" shows a collapsed tile with Unhide/Undo buttons and a reason label. "Gone" removes the post from layout entirely — posts can still be restored from the options log or popup.</div>
+        </div>
+        <select id="hiddenPostDisplaySelect" class="allowlist-input" style="width: auto; min-width: 140px;">
+          <option value="placeholder" selected>Placeholder</option>
+          <option value="gone">Gone (no tile)</option>
+        </select>
+      </div>
+
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <div class="toggle-name">Placeholder Styling</div>
+          <div class="toggle-desc">How placeholder tiles are styled. "CSS Classes" uses styles.css rules (default). "Inline Styles" applies equivalent styling via style attributes so it works even if page CSS or other extensions override our classes.</div>
+        </div>
+        <select id="hiddenPostStylingSelect" class="allowlist-input" style="width: auto; min-width: 140px;">
+          <option value="classes" selected>CSS Classes</option>
+          <option value="inline">Inline Styles</option>
+        </select>
+      </div>
     </section>
 
     <div class="section-divider"></div>

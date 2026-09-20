@@ -30,7 +30,9 @@ const DEFAULT_SETTINGS = {
   },
   hardBlockEnabled: false,
   paused: false,
-  logLevel: 'info'
+  logLevel: 'info',
+  hiddenPostDisplay: 'placeholder', // 'placeholder' (collapsed tile with Unhide/Undo) or 'gone' (display:none, no placeholder)
+  hiddenPostStyling: 'classes'      // 'classes' (styles.css rules) or 'inline' (style attributes on placeholder nodes)
 };
 
 // Token bucket config:
@@ -1311,6 +1313,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           settingsCache = { ...settingsCache, ...message.settings };
           await saveSettings();
           rlog('info', 'Settings updated', message.settings);
+          // Broadcast updated settings to all content scripts so they pick up changes without reload
+          try {
+            const tabs = await chrome.tabs.query({ url: ['*://www.reddit.com/*'] });
+            for (const tab of tabs) {
+              chrome.tabs.sendMessage(tab.id, {
+                type: 'SETTINGS_UPDATED',
+                settings: settingsCache
+              }).catch(() => { /* tab may not have content script */ });
+            }
+          } catch (e) {
+            rlog('debug', 'Settings broadcast error (non-fatal)', { error: e.message });
+          }
           sendResponse({ success: true });
           break;
         }

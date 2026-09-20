@@ -157,13 +157,16 @@ function getDefaultSettings() {
     },
     hardBlockEnabled: false,
     paused: false,
-    logLevel: 'info'
+    logLevel: 'info',
+    hiddenPostDisplay: 'placeholder',
+    hiddenPostStyling: 'classes'
   };
 }
 
 function renderAll() {
   renderThresholds();
   renderToggles();
+  renderDisplaySettings();
   renderLogLevel();
   renderAllowlist();
   renderMutedSubs();
@@ -232,6 +235,27 @@ function renderToggles() {
       await saveSettings();
     });
   });
+}
+
+function renderDisplaySettings() {
+  const displaySelect = document.getElementById('hiddenPostDisplaySelect');
+  const stylingSelect = document.getElementById('hiddenPostStylingSelect');
+
+  if (displaySelect) {
+    displaySelect.value = settings.hiddenPostDisplay || 'placeholder';
+    displaySelect.addEventListener('change', async (e) => {
+      settings.hiddenPostDisplay = e.target.value;
+      await saveSettings();
+    });
+  }
+
+  if (stylingSelect) {
+    stylingSelect.value = settings.hiddenPostStyling || 'classes';
+    stylingSelect.addEventListener('change', async (e) => {
+      settings.hiddenPostStyling = e.target.value;
+      await saveSettings();
+    });
+  }
 }
 
 function renderLogLevel() {
@@ -416,6 +440,7 @@ async function saveSettings() {
     settings
   });
   renderToggles();
+  renderDisplaySettings();
   renderLogLevel();
 }
 
