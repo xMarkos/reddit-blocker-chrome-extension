@@ -25,7 +25,7 @@
   }
 
   // State
-  const processedPosts = new WeakMap();
+  let processedPosts = new WeakMap(); // reassigned (not mutated) by reprocessVisiblePosts — WeakMap has no clear()
   const feedRepetition = new Map();
   let observer = null;
   let isEnabled = true;
