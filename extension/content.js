@@ -32,7 +32,6 @@
   let currentMode = 'watch';
   let settings = null;
   let hiddenPostDisplay = 'placeholder';
-  let hiddenPostStyling = 'classes';
   let linkOnlyModeLogged = false;
   const mutedSubsCache = new Map(); // subredditId -> {id, name, ts}
 
@@ -56,13 +55,13 @@
         isEnabled = !settings.paused;
         currentLogLevel = settings.logLevel || 'info';
         hiddenPostDisplay = settings.hiddenPostDisplay || 'placeholder';
-        hiddenPostStyling = settings.hiddenPostStyling || 'classes';
       }
 
-      rlog('info', 'Content script initialized', { mode: currentMode, logLevel: currentLogLevel, hiddenPostDisplay, hiddenPostStyling, url: location.href, isPopular: isPopular() });
+      rlog('info', 'Content script initialized', { mode: currentMode, logLevel: currentLogLevel, hiddenPostDisplay, url: location.href, isPopular: isPopular() });
 
       startObserver();
       await loadMutedSubs();
+      applyCustomCss(settings.customCss || '');
 
       // Initial scan of existing DOM
       rlog('trace', 'Running initial DOM scan');
@@ -72,6 +71,29 @@
 
     } catch (e) {
       rlog('error', 'Content init error:', e);
+    }
+  }
+
+  function applyCustomCss(css) {
+    try {
+      const STYLE_ID = 'rrg-custom-css';
+      let el = document.getElementById(STYLE_ID);
+
+      if (!css || !css.trim()) {
+        if (el) el.remove();
+        return;
+      }
+
+      if (!el) {
+        el = document.createElement('style');
+        el.id = STYLE_ID;
+        // Append to head so user CSS loads after our built-in styles.css
+        (document.head || document.documentElement).appendChild(el);
+      }
+
+      el.textContent = css;
+    } catch (e) {
+      rlog('error', 'applyCustomCss error:', e);
     }
   }
 
@@ -96,8 +118,8 @@
         isEnabled = !settings.paused;
         currentLogLevel = settings.logLevel || 'info';
         hiddenPostDisplay = settings.hiddenPostDisplay || 'placeholder';
-        hiddenPostStyling = settings.hiddenPostStyling || 'classes';
-        rlog('info', 'Settings updated from background', { mode: currentMode, logLevel: currentLogLevel, paused: settings.paused, hiddenPostDisplay, hiddenPostStyling });
+        rlog('info', 'Settings updated from background', { mode: currentMode, logLevel: currentLogLevel, paused: settings.paused, hiddenPostDisplay });
+        applyCustomCss(settings.customCss || '');
         loadMutedSubs().then(() => reprocessVisiblePosts());
         break;
       case 'PAUSE':
@@ -1070,16 +1092,12 @@
       return;
     }
 
-    // 'placeholder' mode: create collapsed tile with Unhide/Undo + reason
+    // 'placeholder' mode: create collapsed tile with Show & restore / Not a bot + reason
     const placeholder = document.createElement('div');
     placeholder.className = `${CLASSES.COLLAPSED}-placeholder`;
     placeholder.dataset.rrgUsername = username;
 
-    if (hiddenPostStyling === 'inline') {
-      _buildPlaceholderInline(placeholder, username, verdict);
-    } else {
-      _buildPlaceholderClasses(placeholder, username, verdict);
-    }
+    _buildPlaceholderClasses(placeholder, username, verdict);
 
     post.parentNode.insertBefore(placeholder, post);
     post.style.display = 'none';
@@ -1110,109 +1128,6 @@
         <div class="rrg-placeholder-reason">${buildReasonText(verdict)}</div>
       </div>
     `;
-  }
-
-  // Build placeholder using inline style attributes (CSS-immune approach)
-  function _buildPlaceholderInline(placeholder, username, verdict) {
-    const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-
-    // Create DOM structure
-    const content = document.createElement('div');
-    Object.assign(content.style, {
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '12px'
-    });
-
-    const text = document.createElement('span');
-    text.textContent = `Hidden: suspected repost bot (${username})`;
-    Object.assign(text.style, {
-      color: dark ? '#ffd700' : '#d4a000',
-      fontWeight: '500',
-      fontSize: '14px'
-    });
-
-    const actions = document.createElement('div');
-    Object.assign(actions.style, {
-      display: 'flex',
-      gap: '8px',
-      flexWrap: 'wrap'
-    });
-
-    const unhideBtn = document.createElement('button');
-    unhideBtn.className = CLASSES.UNHIDE_BTN;
-    unhideBtn.dataset.username = username;
-    unhideBtn.textContent = 'Show \u0026 restore';
-    unhideBtn.title = "Show this post and stop hiding this user\u2019s future posts. This action is logged.";
-    Object.assign(unhideBtn.style, {
-      padding: '8px 16px',
-      border: 'none',
-      borderRadius: '4px',
-      fontSize: '13px',
-      fontWeight: '500',
-      cursor: 'pointer',
-      background: '#0079d3',
-      color: '#fff',
-      fontFamily: 'inherit',
-      transition: 'background-color 0.15s, transform 0.1s'
-    });
-    unhideBtn.addEventListener('mouseenter', () => { unhideBtn.style.background = '#0069c0'; });
-    unhideBtn.addEventListener('mouseleave', () => { unhideBtn.style.background = '#0079d3'; });
-
-    const undoBtn = document.createElement('button');
-    undoBtn.className = CLASSES.UNDO_BTN;
-    undoBtn.dataset.username = username;
-    undoBtn.textContent = 'Not a bot';
-    undoBtn.title = 'Add to allowlist \u2014 this user will never be flagged again';
-    Object.assign(undoBtn.style, {
-      padding: '8px 16px',
-      border: 'none',
-      borderRadius: '4px',
-      fontSize: '13px',
-      fontWeight: '500',
-      cursor: 'pointer',
-      background: dark ? '#333' : '#f0f0f0',
-      color: dark ? '#ddd' : '#333',
-      fontFamily: 'inherit',
-      transition: 'background-color 0.15s, transform 0.1s'
-    });
-    if (dark) {
-      undoBtn.style.border = '1px solid #444';
-    } else {
-      undoBtn.style.border = '1px solid #ddd';
-    }
-    undoBtn.addEventListener('mouseenter', () => { undoBtn.style.background = dark ? '#444' : '#e0e0e0'; });
-    undoBtn.addEventListener('mouseleave', () => { undoBtn.style.background = dark ? '#333' : '#f0f0f0'; });
-
-    actions.appendChild(unhideBtn);
-    actions.appendChild(undoBtn);
-
-    const reason = document.createElement('div');
-    reason.textContent = buildReasonText(verdict);
-    Object.assign(reason.style, {
-      fontSize: '12px',
-      color: dark ? '#888' : '#666',
-      paddingTop: '8px',
-      borderTop: `1px solid ${dark ? '#333' : '#eee'}`
-    });
-
-    content.appendChild(text);
-    content.appendChild(actions);
-    content.appendChild(reason);
-    placeholder.appendChild(content);
-
-    // Apply outer placeholder styles
-    Object.assign(placeholder.style, {
-      background: dark ? '#1a1a1b' : '#fff',
-      border: `1px solid ${dark ? '#333' : '#ddd'}`,
-      borderRadius: '8px',
-      padding: '16px',
-      margin: '8px 0',
-      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-      color: dark ? undefined : '#1a1a1b',
-      boxShadow: dark ? undefined : '0 4px 16px rgba(0,0,0,0.15)',
-      animation: 'rrg-fade-in 0.2s ease-out'
-    });
   }
 
   function escapeAttr(str) {

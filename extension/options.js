@@ -159,7 +159,7 @@ function getDefaultSettings() {
     paused: false,
     logLevel: 'info',
     hiddenPostDisplay: 'placeholder',
-    hiddenPostStyling: 'classes'
+    customCss: ''
   };
 }
 
@@ -167,6 +167,7 @@ function renderAll() {
   renderThresholds();
   renderToggles();
   renderDisplaySettings();
+  renderCustomCss();
   renderLogLevel();
   renderAllowlist();
   renderMutedSubs();
@@ -239,7 +240,6 @@ function renderToggles() {
 
 function renderDisplaySettings() {
   const displaySelect = document.getElementById('hiddenPostDisplaySelect');
-  const stylingSelect = document.getElementById('hiddenPostStylingSelect');
 
   if (displaySelect) {
     displaySelect.value = settings.hiddenPostDisplay || 'placeholder';
@@ -248,14 +248,22 @@ function renderDisplaySettings() {
       await saveSettings();
     });
   }
+}
 
-  if (stylingSelect) {
-    stylingSelect.value = settings.hiddenPostStyling || 'classes';
-    stylingSelect.addEventListener('change', async (e) => {
-      settings.hiddenPostStyling = e.target.value;
+function renderCustomCss() {
+  const textarea = document.getElementById('customCssTextarea');
+  if (!textarea) return;
+
+  textarea.value = settings.customCss || '';
+
+  let saveTimer = null;
+  textarea.addEventListener('input', () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      settings.customCss = textarea.value;
       await saveSettings();
-    });
-  }
+    }, 400);
+  });
 }
 
 function renderLogLevel() {

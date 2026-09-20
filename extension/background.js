@@ -31,8 +31,8 @@ const DEFAULT_SETTINGS = {
   hardBlockEnabled: false,
   paused: false,
   logLevel: 'info',
-  hiddenPostDisplay: 'placeholder', // 'placeholder' (collapsed tile with Unhide/Undo) or 'gone' (display:none, no placeholder)
-  hiddenPostStyling: 'classes'      // 'classes' (styles.css rules) or 'inline' (style attributes on placeholder nodes)
+  hiddenPostDisplay: 'placeholder', // 'placeholder' (collapsed tile with Show&restore/Not-a-bot) or 'gone' (display:none, no placeholder)
+  customCss: ''                    // user override CSS injected after built-in styles (targets .rrg-* classes)
 };
 
 // Token bucket config:

@@ -689,17 +689,16 @@
           <option value="gone">Gone (no tile)</option>
         </select>
       </div>
+    </section>
 
-      <div class="toggle-row">
-        <div class="toggle-info">
-          <div class="toggle-name">Placeholder Styling</div>
-          <div class="toggle-desc">How placeholder tiles are styled. "CSS Classes" uses styles.css rules (default). "Inline Styles" applies equivalent styling via style attributes so it works even if page CSS or other extensions override our classes.</div>
-        </div>
-        <select id="hiddenPostStylingSelect" class="allowlist-input" style="width: auto; min-width: 140px;">
-          <option value="classes" selected>CSS Classes</option>
-          <option value="inline">Inline Styles</option>
-        </select>
-      </div>
+    <div class="section-divider"></div>
+
+    <!-- Custom CSS override -->
+    <section class="card">
+      <h2 class="card-title">Custom CSS Override</h2>
+      <p class="card-desc">Override or extend the built-in placeholder styles. Your CSS is applied after the default styles, so use <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">!important</code> to override them. Targets our classes such as <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">.rrg-collapsed-placeholder</code>, <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">.rrg-placeholder-text</code>, <code style="background:#e3f2fd;padding:1px 4px;border-radius:3px;">.rrg-unhide-btn</code>, etc.</p>
+      <textarea id="customCssTextarea" class="allowlist-input" style="width: 100%; min-height: 120px; font-family: 'SF Mono', Monaco, monospace; font-size: 12px; resize: vertical;" placeholder="/* Example: make placeholder borders red */&#10;.rrg-collapsed-placeholder {&#10;  border-color: red !important;&#10;}"></textarea>
+      <div style="margin-top: 8px; font-size: 12px; color: #888;">Leave blank to use default styles only. Changes save automatically.</div>
     </section>
 
     <div class="section-divider"></div>
