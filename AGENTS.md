@@ -40,5 +40,6 @@ No npm / build. Test by loading unpacked:
 
 - Commit straight to `master`, no branches, no PRs. Keep history simple and clean.
 - Commit after each implemented feature or bug fix (orchestrator or lane owner runs the commit once the lane's verification passes).
+- One feature or fix per commit — never bundle separate features in one commit, so each can be reverted independently.
 - Before committing: `git status` + `git diff --stat` + `git log --oneline -5`. Stage only intended files (`git add <paths>`); never `git add -A` while another lane owns `extension/` — check the Background Job Board first.
 - Never commit secrets or local-only artifacts.
