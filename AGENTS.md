@@ -35,6 +35,7 @@ No npm / build. Test by loading unpacked:
 - Throttle compliance is mandatory — never re-fetch a user within 24h TTL, batch names, 1 batch/sec max.
 - Copy edits must not change layout intent; visual changes go through designer lane.
 - Before broad refactors, check Background Job Board for active `extension/` writers.
+- Lane transport failure (socket/TLS/API error) is never silent: report the failure, retry or revive the lane, and if the route stays broken, do the bounded work directly or re-spec the lane — the failed objective must always produce visible output, never a gap.
 
 ## Git (user-approved)
 
