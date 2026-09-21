@@ -1,0 +1,7 @@
+# Normalize line endings so cross-platform lanes don't rewrite whole files.
+# Extension sources stay LF; lanes must not commit CRLF churn.
+*.js text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.json text eol=lf
+*.md text eol=lf

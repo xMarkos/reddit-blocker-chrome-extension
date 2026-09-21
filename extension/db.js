@@ -3,7 +3,6 @@
 
 const DB_NAME = 'repostGuard';
 const DB_VERSION = 1;
-const MIGRATED_FLAG_KEY = '_migrated_from_chrome_storage';
 
 let dbPromise = null;
 
@@ -580,118 +579,6 @@ async function blocklogClear() {
   }
 }
 
-// Migration: one-time copy from chrome.storage.local to IndexedDB
-async function migrateFromChromeStorage() {
-  try {
-    // Check if already migrated
-    const migrated = await kvGet(MIGRATED_FLAG_KEY);
-    if (migrated) {
-      return false; // Already migrated
-    }
-
-    // Check if chrome.storage.local has data
-    const chromeData = await new Promise((resolve) => {
-      chrome.storage.local.get(null, (data) => resolve(data));
-    });
-
-    if (!chromeData || Object.keys(chromeData).length === 0) {
-      // No data to migrate, mark as migrated anyway
-      await kvSet(MIGRATED_FLAG_KEY, true);
-      return false;
-    }
-
-    console.log('[RRG][db] Starting migration from chrome.storage.local...');
-
-    const STORAGE_KEYS = {
-      USERS: 'users',
-      VERDICTS: 'verdicts',
-      BLOCKLOG: 'blocklog',
-      ALLOWLIST: 'allowlist',
-      SETTINGS: 'settings',
-      STATS: 'stats',
-      TOKEN_BUCKET: 'tokenBucket',
-      MUTED_SUBS: 'mutedSubs',
-      PENDING_LOOKUPS: 'pendingLookups'
-    };
-
-    // Migrate users
-    if (chromeData[STORAGE_KEYS.USERS]) {
-      const users = chromeData[STORAGE_KEYS.USERS];
-      const records = {};
-      for (const [username, record] of Object.entries(users)) {
-        records[username] = record;
-      }
-      await usersPutMultiple(records);
-      console.log('[RRG][db] Migrated users:', Object.keys(records).length);
-    }
-
-    // Migrate verdicts
-    if (chromeData[STORAGE_KEYS.VERDICTS]) {
-      const verdicts = chromeData[STORAGE_KEYS.VERDICTS];
-      const records = {};
-      for (const [username, record] of Object.entries(verdicts)) {
-        records[username] = record;
-      }
-      await verdictsPutMultiple(records);
-      console.log('[RRG][db] Migrated verdicts:', Object.keys(records).length);
-    }
-
-    // Migrate blocklog (cap at 500, newest first)
-    if (chromeData[STORAGE_KEYS.BLOCKLOG] && Array.isArray(chromeData[STORAGE_KEYS.BLOCKLOG])) {
-      const log = chromeData[STORAGE_KEYS.BLOCKLOG].slice(0, 500);
-      for (const entry of log) {
-        await blocklogAdd(entry);
-      }
-      console.log('[RRG][db] Migrated blocklog entries:', log.length);
-    }
-
-    // Migrate allowlist
-    if (chromeData[STORAGE_KEYS.ALLOWLIST]) {
-      await kvSet('allowlist', chromeData[STORAGE_KEYS.ALLOWLIST]);
-      console.log('[RRG][db] Migrated allowlist:', chromeData[STORAGE_KEYS.ALLOWLIST].length);
-    }
-
-    // Migrate settings
-    if (chromeData[STORAGE_KEYS.SETTINGS]) {
-      await kvSet('settings', chromeData[STORAGE_KEYS.SETTINGS]);
-      console.log('[RRG][db] Migrated settings');
-    }
-
-    // Migrate stats
-    if (chromeData[STORAGE_KEYS.STATS]) {
-      await kvSet('stats', chromeData[STORAGE_KEYS.STATS]);
-      console.log('[RRG][db] Migrated stats');
-    }
-
-    // Migrate tokenBucket
-    if (chromeData[STORAGE_KEYS.TOKEN_BUCKET]) {
-      await kvSet('tokenBucket', chromeData[STORAGE_KEYS.TOKEN_BUCKET]);
-      console.log('[RRG][db] Migrated tokenBucket');
-    }
-
-    // Migrate mutedSubs
-    if (chromeData[STORAGE_KEYS.MUTED_SUBS]) {
-      await kvSet('mutedSubs', chromeData[STORAGE_KEYS.MUTED_SUBS]);
-      console.log('[RRG][db] Migrated mutedSubs:', chromeData[STORAGE_KEYS.MUTED_SUBS].length);
-    }
-
-    // Migrate pendingLookups
-    if (chromeData[STORAGE_KEYS.PENDING_LOOKUPS]) {
-      await kvSet('pendingLookups', chromeData[STORAGE_KEYS.PENDING_LOOKUPS]);
-      console.log('[RRG][db] Migrated pendingLookups:', chromeData[STORAGE_KEYS.PENDING_LOOKUPS].length);
-    }
-
-    // Mark migration complete
-    await kvSet(MIGRATED_FLAG_KEY, true);
-    console.log('[RRG][db] Migration complete');
-
-    return true;
-  } catch (e) {
-    console.error('[RRG][db] Migration error:', e);
-    return false;
-  }
-}
-
 // Cleanup expired entries (call periodically or on init)
 async function cleanupExpired(ttlUsersMs = 7 * 24 * 60 * 60 * 1000, ttlVerdictsMs = 30 * 24 * 60 * 60 * 1000) {
   try {
@@ -716,7 +603,7 @@ async function exportAllData() {
       usersGetAll(),
       verdictsGetAll(),
       blocklogGetAll(500),
-      kvGetMultiple(['settings', 'stats', 'tokenBucket', 'allowlist', 'pendingLookups', 'mutedSubs', MIGRATED_FLAG_KEY])
+      kvGetMultiple(['settings', 'stats', 'tokenBucket', 'allowlist', 'pendingLookups', 'mutedSubs'])
     ]);
     return { users, verdicts, blocklog, ...keyval };
   } catch (e) {
@@ -760,9 +647,6 @@ async function importAllData(data) {
     if (data.mutedSubs) {
       promises.push(kvSet('mutedSubs', data.mutedSubs));
     }
-    if (data[MIGRATED_FLAG_KEY]) {
-      promises.push(kvSet(MIGRATED_FLAG_KEY, data[MIGRATED_FLAG_KEY]));
-    }
 
     await Promise.all(promises);
     console.log('[RRG][db] Import complete');
@@ -783,8 +667,7 @@ async function clearAllData() {
       kvRemove('tokenBucket'),
       kvRemove('allowlist'),
       kvRemove('pendingLookups'),
-      kvRemove('mutedSubs'),
-      kvRemove(MIGRATED_FLAG_KEY)
+      kvRemove('mutedSubs')
     ]);
     console.log('[RRG][db] All data cleared');
   } catch (e) {
@@ -835,7 +718,6 @@ const DB = {
   blocklogGetAll,
   blocklogAdd,
   blocklogClear,
-  migrateFromChromeStorage,
   cleanupExpired,
   exportAllData,
   importAllData,

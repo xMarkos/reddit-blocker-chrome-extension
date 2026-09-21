@@ -13,7 +13,14 @@ const HARD_BLOCK_DESC = {
 
 // Initialize popup
 document.addEventListener('DOMContentLoaded', async () => {
-  await loadData();
+  const loadingOverlay = document.getElementById('loadingOverlay');
+  try {
+    await loadData();
+  } finally {
+    if (loadingOverlay) {
+      loadingOverlay.classList.add('hidden');
+    }
+  }
   setupEventListeners();
   startAutoRefresh();
 });

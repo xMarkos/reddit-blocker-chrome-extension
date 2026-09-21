@@ -15,6 +15,10 @@ const STORAGE_KEYS = {
   PENDING_LOOKUPS: 'pendingLookups'
 };
 
+// Migration already ran everywhere; no per-install chrome.storage.local migration needed.
+// Old chrome.storage.local data remains on disk as backup.
+// MIGRATED_FLAG_KEY and migrateFromChromeStorage() removed.
+
 const LOG_LEVELS = { error: 0, info: 1, debug: 2, trace: 3 };
 
 const DEFAULT_SETTINGS = {
@@ -69,7 +73,8 @@ let tokenBucket = {
   queue: []
 };
 
-// Persistent pending lookups (usernames) for SW restart survival
+// Persistent pending lookups (usernames) for SW restart survival - best-effort observability only
+// Not rehydrated as real jobs (functions can't be serialized). Used only for debugging what was queued at last checkpoint.
 let pendingLookups = [];
 
 // Inflight dedupe: track usernames currently being fetched or queued
@@ -81,6 +86,11 @@ let allowlistCache = new Set();
 let mutedSubsCache = new Map(); // subredditId -> {id, name, ts}
 let settingsCache = { ...DEFAULT_SETTINGS };
 let statsCache = { checkedToday: 0, date: new Date().toISOString().split('T')[0], hiddenToday: 0 };
+
+// Init state: resolves after fast path (settings + throttle state ready)
+// Heavy path (caches, rehydration) runs in background after
+let initPromise = null;
+let settingsReady = false;
 
 function rlog(level, ...args) {
   const currentLevel = LOG_LEVELS[settingsCache.logLevel] ?? LOG_LEVELS.info;
@@ -94,12 +104,11 @@ function rlog(level, ...args) {
   }
 }
 
-async function init() {
+// Fast init: load settings + minimal throttle/pending state needed for correctness
+// Resolves initPromise so GET_SETTINGS can return real data immediately
+async function fastInit() {
   try {
-    // One-time migration from chrome.storage.local to IndexedDB
-    await DB.migrateFromChromeStorage();
-
-    // Load initial data from IndexedDB
+    // Load initial data from IndexedDB - only keyval store (settings, stats, throttle, pending, allowlist, mutedSubs)
     const data = await DB.kvGetMultiple([
       STORAGE_KEYS.TOKEN_BUCKET,
       STORAGE_KEYS.ALLOWLIST,
@@ -143,21 +152,29 @@ async function init() {
       mutedSubsCache = new Map(data[STORAGE_KEYS.MUTED_SUBS].map(s => [s.id, s]));
     }
 
-    // Load persistent pending lookups and rehydrate in-memory queue
+    // Load persistent pending lookups
     if (data[STORAGE_KEYS.PENDING_LOOKUPS]) {
       pendingLookups = data[STORAGE_KEYS.PENDING_LOOKUPS] || [];
       rlog('info', 'Rehydrated pending lookups', { count: pendingLookups.length });
     }
 
-    await loadCaches();
-
-    // Rehydrate pending lookups: enqueue real lookup jobs for stale/missing entries
-    // Skip: fresh user cache (7d TTL), fresh verdict cache (30d TTL), allowlisted
-    // Dedupe via inflightUsernames, cap at maxQueueSize
-    await rehydratePendingLookups();
-
-    // Schedule alarm for any active backoff expiry
+    // Schedule alarm for any active backoff expiry (throttle compliance: must be ready before lookups)
     scheduleBackoffAlarms();
+
+    settingsReady = true;
+    rlog('info', 'Fast init complete (settings + throttle ready)', { mode: settingsCache.mode });
+  } catch (e) {
+    rlog('error', 'Fast init error:', e);
+    settingsReady = true; // Unblock GET_SETTINGS even on error
+    throw e;
+  }
+}
+
+// Full init: heavy work (caches, rehydration, interval) - runs after fastInit
+async function fullInit() {
+  try {
+    // Lazy caches: no full scans on startup. On-demand reads via getUserEntry/getVerdictEntry.
+    // Periodic expiry sweep via daily alarm.
 
     setInterval(() => {
       refillTokens();
@@ -166,56 +183,94 @@ async function init() {
 
     processQueue();
 
-    rlog('info', 'Background initialized', { mode: settingsCache.mode, logLevel: settingsCache.logLevel, throttle: { capacity: TOKEN_BUCKET_CONFIG.capacity, refillPerMin: TOKEN_BUCKET_CONFIG.refillRate * 60 } });
+    rlog('info', 'Full init complete (caches + queue)', { throttle: { capacity: TOKEN_BUCKET_CONFIG.capacity, refillPerMin: TOKEN_BUCKET_CONFIG.refillRate * 60 } });
+  } catch (e) {
+    rlog('error', 'Full init error:', e);
+  }
+}
+
+// Main init: runs fastInit, then fullInit in background
+async function init() {
+  try {
+    await fastInit();
+    // Don't await fullInit - let it run in background
+    fullInit();
   } catch (e) {
     rlog('error', 'Init error:', e);
   }
 }
 
-async function loadCaches() {
+// Initialize and capture the promise for GET_SETTINGS to await
+initPromise = init();
+
+// Lazy on-demand user entry read with TTL check
+// Returns entry if fresh, null if expired/missing
+async function getUserEntry(username) {
+  const key = username.toLowerCase();
+  const cached = userCache.get(key);
+  if (cached && (Date.now() - cached.ts) < CACHE_TTL.users) {
+    return cached;
+  }
   try {
-    // Load from IndexedDB with TTL filtering
-    const [usersData, verdictsData] = await Promise.all([
-      DB.usersGetAll(),
-      DB.verdictsGetAll()
-    ]);
-    const now = Date.now();
-
-    if (usersData) {
-      for (const [name, entry] of Object.entries(usersData)) {
-        if (now - entry.ts < CACHE_TTL.users) {
-          userCache.set(name.toLowerCase(), entry);
-        }
-      }
+    const entry = await DB.usersGet(key);
+    if (entry && (Date.now() - entry.ts) < CACHE_TTL.users) {
+      userCache.set(key, entry);
+      return entry;
     }
-
-    if (verdictsData) {
-      const migratedEntries = {};
-      for (const [name, entry] of Object.entries(verdictsData)) {
-        if (now - entry.ts < CACHE_TTL.verdicts) {
-          // Migration: map legacy 'soft'/'hard' verdicts to 'hidden' with blockStatus unknown
-          // Retrospective honesty - outcome was never recorded
-          let migratedEntry = { ...entry };
-          if (entry.verdict === 'soft' || entry.verdict === 'hard') {
-            migratedEntry = {
-              ...entry,
-              verdict: 'hidden',
-              blockStatus: { state: 'unknown', ts: entry.ts }
-            };
-            migratedEntries[name.toLowerCase()] = migratedEntry;
-          }
-          verdictCache.set(name.toLowerCase(), migratedEntry);
-        }
-      }
-      // Persist migrated entries back to IDB if any were migrated
-      if (Object.keys(migratedEntries).length > 0) {
-        await DB.verdictsPutMultiple(migratedEntries);
-        rlog('info', 'Migrated legacy soft/hard verdicts to hidden', { count: Object.keys(migratedEntries).length });
-      }
-    }
-    rlog('debug', 'Caches loaded', { users: userCache.size, verdicts: verdictCache.size });
+    // Expired or missing - don't cache
+    if (cached) userCache.delete(key);
+    return null;
   } catch (e) {
-    rlog('error', 'Load caches error:', e);
+    rlog('error', 'getUserEntry error:', e);
+    return cached || null; // Return stale cache on error
+  }
+}
+
+// Lazy on-demand verdict entry read with TTL check
+// Returns entry if fresh, null if expired/missing
+async function getVerdictEntry(username) {
+  const key = username.toLowerCase();
+  const cached = verdictCache.get(key);
+  if (cached && (Date.now() - cached.ts) < CACHE_TTL.verdicts) {
+    return cached;
+  }
+  try {
+    const entry = await DB.verdictsGet(key);
+    if (entry && (Date.now() - entry.ts) < CACHE_TTL.verdicts) {
+      // Migration: map legacy 'soft'/'hard' verdicts to 'hidden' with blockStatus unknown
+      if (entry.verdict === 'soft' || entry.verdict === 'hard') {
+        entry = {
+          ...entry,
+          verdict: 'hidden',
+          blockStatus: { state: 'unknown', ts: entry.ts }
+        };
+        // Persist migrated entry back to IDB
+        await DB.verdictsPut(key, entry);
+      }
+      verdictCache.set(key, entry);
+      return entry;
+    }
+    // Expired or missing - don't cache
+    if (cached) verdictCache.delete(key);
+    return null;
+  } catch (e) {
+    rlog('error', 'getVerdictEntry error:', e);
+    return cached || null; // Return stale cache on error
+  }
+}
+
+// Periodic expiry sweep: delete expired entries from IDB
+async function sweepExpired() {
+  try {
+    const [usersDeleted, verdictsDeleted] = await Promise.all([
+      DB.usersDeleteExpired(CACHE_TTL.users),
+      DB.verdictsDeleteExpired(CACHE_TTL.verdicts)
+    ]);
+    if (usersDeleted > 0 || verdictsDeleted > 0) {
+      rlog('info', 'Swept expired entries', { usersDeleted, verdictsDeleted });
+    }
+  } catch (e) {
+    rlog('error', 'Sweep expired error:', e);
   }
 }
 
@@ -250,111 +305,20 @@ async function savePendingLookups() {
   }
 }
 
-// Rehydrate pending lookups on SW restart: enqueue real lookup jobs for stale entries
-async function rehydratePendingLookups() {
-  try {
-    if (pendingLookups.length === 0) return;
-
-    const now = Date.now();
-    const toRehydrate = [];
-    const freshSkipped = [];
-
-    for (const username of pendingLookups) {
-      const key = username.toLowerCase();
-
-      // Skip if already inflight/queued
-      if (inflightUsernames.has(key)) continue;
-      const alreadyQueued = tokenBucket.queue.some(item => item.username?.toLowerCase() === key);
-      if (alreadyQueued) continue;
-
-      // Skip if fresh user cache (7d TTL)
-      const userEntry = userCache.get(key);
-      if (userEntry && (now - userEntry.ts) < CACHE_TTL.users) {
-        rlog('trace', 'Rehydrate skip: fresh user cache', { username });
-        freshSkipped.push(username);
-        continue;
-      }
-
-      // Skip if fresh verdict cache (30d TTL) - verdict means we already scored
-      const verdictEntry = verdictCache.get(key);
-      if (verdictEntry && (now - verdictEntry.ts) < CACHE_TTL.verdicts) {
-        rlog('trace', 'Rehydrate skip: fresh verdict cache', { username });
-        freshSkipped.push(username);
-        continue;
-      }
-
-      // Skip if allowlisted
-      if (allowlistCache.has(key)) {
-        rlog('trace', 'Rehydrate skip: allowlisted', { username });
-        freshSkipped.push(username);
-        continue;
-      }
-
-      toRehydrate.push(username);
-    }
-
-    // Cap at maxQueueSize
-    const capped = toRehydrate.slice(0, TOKEN_BUCKET_CONFIG.maxQueueSize);
-
-    // Enqueue each as a real lookup job via queueRequest
-    let enqueued = 0;
-    for (const username of capped) {
-      const key = username.toLowerCase();
-      inflightUsernames.add(key);
-
-      // Create a promise that calls getUserData for this single username
-      // queueRequest expects (fn, resolve, reject, username)
-      queueRequest(
-        async () => {
-          const { results, failed } = await getUserData([username]);
-          // If failed (429/5xx), the username stays in pendingLookups for retry
-          // If succeeded, removePendingLookup is called in processQueue
-          return { results, failed };
-        },
-        (result) => {
-          // Success - pendingLookups entry removed in processQueue via removePendingLookup
-          rlog('trace', 'Rehydrated lookup succeeded', { username });
-        },
-        (error) => {
-          // Failure - keep in pendingLookups for next retry cycle
-          rlog('warn', 'Rehydrated lookup failed', { username, error: error.message });
-          inflightUsernames.delete(key);
-        },
-        username
-      );
-      enqueued++;
-    }
-
-    if (enqueued > 0) {
-      rlog('info', 'Rehydrated pending lookups into queue', { enqueued, queueLen: tokenBucket.queue.length });
-    }
-
-    // Remove fresh/allowlisted entries from pendingLookups (no work needed).
-    // Keep everything else: capped ones are now in-flight (removed on completion
-    // via removePendingLookup in processQueue), overflow beyond cap stays for
-    // the next rehydrate cycle, inflight/already-queued stays.
-    for (const username of freshSkipped) {
-      removePendingLookup(username);
-    }
-  } catch (e) {
-    rlog('error', 'Rehydrate pending lookups error:', e);
-  }
-}
-
-function addPendingLookup(username) {
+async function addPendingLookup(username) {
   const key = username.toLowerCase();
   if (!pendingLookups.some(u => u.toLowerCase() === key)) {
     pendingLookups.push(username);
-    savePendingLookups();
+    await savePendingLookups();
   }
 }
 
-function removePendingLookup(username) {
+async function removePendingLookup(username) {
   const key = username.toLowerCase();
   const idx = pendingLookups.findIndex(u => u.toLowerCase() === key);
   if (idx !== -1) {
     pendingLookups.splice(idx, 1);
-    savePendingLookups();
+    await savePendingLookups();
   }
 }
 
@@ -428,7 +392,7 @@ function queueRequest(fn, resolve, reject, username) {
   }
   tokenBucket.queue.push({ fn, resolve, reject, username });
   if (username) {
-    addPendingLookup(username);
+    addPendingLookup(username); // fire-and-forget; persistence best-effort
   }
   rlog('trace', 'Request queued', { queueLen: tokenBucket.queue.length, tokens: tokenBucket.tokens.toFixed(2), username });
   saveTokenBucket();
@@ -442,7 +406,7 @@ async function processQueue() {
     const { fn, resolve, reject, username } = tokenBucket.queue.shift();
     if (username) {
       inflightUsernames.delete(username);
-      removePendingLookup(username);
+      removePendingLookup(username); // fire-and-forget; persistence best-effort
     }
     consumeToken();
     processed++;
@@ -504,7 +468,7 @@ async function getUserData(usernames) {
 
   for (const name of usernames) {
     const key = name.toLowerCase();
-    const cached = userCache.get(key);
+    const cached = await getUserEntry(name);
     if (cached) {
       results[name] = cached;
     } else {
@@ -707,7 +671,7 @@ async function shouldSkipUser(username) {
 
   if (allowlistCache.has(key)) return true;
 
-  const verdict = verdictCache.get(key);
+  const verdict = await getVerdictEntry(username);
   if (verdict && verdict.verdict === 'restored') return true;
 
   return false;
@@ -1179,9 +1143,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               continue;
             }
 
-            // 2. Cache-first: check verdictCache (already TTL-filtered at load, but double-check)
-            const cachedVerdict = verdictCache.get(key);
-            if (cachedVerdict && (now - cachedVerdict.ts) < CACHE_TTL.verdicts) {
+            // 2. Cache-first: check verdictCache via lazy on-demand read with TTL
+            const cachedVerdict = await getVerdictEntry(username);
+            if (cachedVerdict) {
               // Retry path: for 'hidden' verdicts with failed blockStatus in hard mode, re-attempt block
               // Only if not already blocked, not in daily cap cooldown, and not already inflight
               const needsRetry = cachedVerdict.verdict === 'hidden' &&
@@ -1306,6 +1270,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'GET_SETTINGS': {
+          // Wait for fast init to complete so we return real settings, not defaults
+          if (!settingsReady) {
+            try {
+              await initPromise;
+            } catch (e) {
+              rlog('error', 'GET_SETTINGS awaited initPromise error:', e);
+            }
+          }
           sendResponse({ settings: settingsCache, stats: statsCache });
           break;
         }
@@ -1373,7 +1345,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'IMPORT_DATA': {
           await DB.importAllData(message.data);
-          await loadCaches();
+          // Clear in-memory caches; lazy on-demand reads will repopulate from IDB
+          userCache.clear();
+          verdictCache.clear();
           const allowlistData = await DB.kvGet('allowlist');
           if (allowlistData) {
             allowlistCache = new Set(allowlistData);
@@ -1589,10 +1563,14 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     rlog('trace', 'Backoff alarm fired, processing queue', { alarm: alarm.name });
     refillTokens();
     await processQueue();
+  } else if (alarm.name === 'sweepExpired') {
+    // Periodic expiry sweep for users/verdicts tables
+    await sweepExpired();
   }
 });
 
 chrome.alarms.create('dailyReset', { periodInMinutes: 60 });
+chrome.alarms.create('sweepExpired', { periodInMinutes: 60 });
 
 chrome.action.setBadgeText({ text: settingsCache.paused ? 'PAUSED' : '' });
 if (settingsCache.paused) {
