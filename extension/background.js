@@ -739,6 +739,12 @@ function isGraphQLRateLimited(data) {
   );
 }
 
+// Empty errors array (errors: []) means success — [] is truthy in JS so !data.errors is wrong
+function hasGraphQLErrors(data) {
+  if (Array.isArray(data?.errors)) return data.errors.length > 0;
+  return !!data?.errors;
+}
+
 // Direct fetch for mutations — bypasses token bucket queue (lookup lane)
 // Only gate is mutation cooldown (mutationLimitedUntil). Returns response with .status/.response on error.
 async function mutationFetch(url, options = {}) {
@@ -818,7 +824,7 @@ async function blockUserGraphQL(username, redditorId) {
       return { success: false, status: response.status, rateLimited: true, retrySec: Math.ceil((mutationLimitedUntil - Date.now()) / 1000) };
     }
 
-    const success = response.ok && !data.errors;
+    const success = response.ok && !hasGraphQLErrors(data);
     if (success) {
       resetMutationCooldown();
       rlog('info', 'GraphQL block succeeded (SW)', { username, redditorId });
@@ -830,7 +836,7 @@ async function blockUserGraphQL(username, redditorId) {
       rlog('warn', 'GraphQL block 403/HTML, falling back to content script', { username, redditorId, status: response.status, contentType: response.headers.get('content-type') });
       return await blockUserGraphQLContentScript(username, redditorId, csrfToken);
     }
-    rlog('warn', 'GraphQL block failed (SW)', { username, redditorId, status: response.status, hasErrors: !!data.errors });
+    rlog('warn', 'GraphQL block failed (SW)', { username, redditorId, status: response.status, hasErrors: hasGraphQLErrors(data) });
     return { success: false, status: response.status };
   } catch (e) {
     rlog('warn', 'GraphQL block error (SW), falling back to content script', { username, redditorId, error: e.message });
@@ -903,7 +909,7 @@ async function muteSubredditGraphQL(subredditId, csrfToken) {
       return { success: false, status: response.status, rateLimited: true, retrySec: Math.ceil((mutationLimitedUntil - Date.now()) / 1000) };
     }
 
-    const success = response.ok && !data.errors;
+    const success = response.ok && !hasGraphQLErrors(data);
     if (success) {
       resetMutationCooldown();
       rlog('info', 'GraphQL mute succeeded (SW)', { subredditId });
@@ -914,7 +920,7 @@ async function muteSubredditGraphQL(subredditId, csrfToken) {
       rlog('warn', 'GraphQL mute 403/HTML, falling back to content script', { subredditId, status: response.status, contentType: response.headers.get('content-type') });
       return await muteSubredditGraphQLContentScript(subredditId, csrfToken);
     }
-    rlog('warn', 'GraphQL mute failed (SW)', { subredditId, status: response.status, hasErrors: !!data.errors });
+    rlog('warn', 'GraphQL mute failed (SW)', { subredditId, status: response.status, hasErrors: hasGraphQLErrors(data) });
     return { success: false, status: response.status };
   } catch (e) {
     rlog('warn', 'GraphQL mute error (SW), falling back to content script', { subredditId, error: e.message });
@@ -963,7 +969,7 @@ async function unmuteSubredditGraphQL(subredditId, csrfToken) {
       return { success: false, status: response.status, rateLimited: true, retrySec: Math.ceil((mutationLimitedUntil - Date.now()) / 1000) };
     }
 
-    const success = response.ok && !data.errors;
+    const success = response.ok && !hasGraphQLErrors(data);
     if (success) {
       resetMutationCooldown();
       rlog('info', 'GraphQL unmute succeeded (SW)', { subredditId });
@@ -974,7 +980,7 @@ async function unmuteSubredditGraphQL(subredditId, csrfToken) {
       rlog('warn', 'GraphQL unmute 403/HTML, falling back to content script', { subredditId, status: response.status, contentType: response.headers.get('content-type') });
       return await unmuteSubredditGraphQLContentScript(subredditId, csrfToken);
     }
-    rlog('warn', 'GraphQL unmute failed (SW)', { subredditId, status: response.status, hasErrors: !!data.errors });
+    rlog('warn', 'GraphQL unmute failed (SW)', { subredditId, status: response.status, hasErrors: hasGraphQLErrors(data) });
     return { success: false, status: response.status };
   } catch (e) {
     rlog('warn', 'GraphQL unmute error (SW), falling back to content script', { subredditId, error: e.message });
@@ -1487,12 +1493,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
               );
 
-              const success = response.ok && !data.errors;
+              const success = response.ok && !hasGraphQLErrors(data);
               if (isRateLimited) {
                 rlog('warn', 'GraphQL rate limited (200) in content script on mute', { subredditId, errors: data.errors });
                 sendResponse({ success: false, status: response.status, rateLimited: true });
               } else {
-                rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+                rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
                 sendResponse({ success, status: response.status });
               }
             } catch (e) {
@@ -1533,12 +1539,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
               );
 
-              const success = response.ok && !data.errors;
+              const success = response.ok && !hasGraphQLErrors(data);
               if (isRateLimited) {
                 rlog('warn', 'GraphQL rate limited (200) in content script on unmute', { subredditId, errors: data.errors });
                 sendResponse({ success: false, status: response.status, rateLimited: true });
               } else {
-                rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+                rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
                 sendResponse({ success, status: response.status });
               }
             } catch (e) {

@@ -24,6 +24,12 @@
     return location.pathname === '/r/popular' || location.pathname.startsWith('/r/popular/');
   }
 
+  // Empty errors array (errors: []) means success — [] is truthy in JS so !data.errors is wrong
+  function hasGraphQLErrors(data) {
+    if (Array.isArray(data?.errors)) return data.errors.length > 0;
+    return !!data?.errors;
+  }
+
   // State
   let processedPosts = new WeakMap(); // reassigned (not mutated) by reprocessVisiblePosts — WeakMap has no clear()
   const feedRepetition = new Map();
@@ -196,12 +202,12 @@
               (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
             );
 
-            const success = response.ok && !data.errors;
+            const success = response.ok && !hasGraphQLErrors(data);
             if (isRateLimited) {
               rlog('warn', 'GraphQL rate limited (200) in content script', { username, redditorId, errors: data.errors });
               sendResponse({ success: false, status: response.status, rateLimited: true });
             } else {
-              rlog('info', 'Content script GraphQL block result', { username, redditorId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+              rlog('info', 'Content script GraphQL block result', { username, redditorId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
               sendResponse({ success, status: response.status });
             }
           } catch (e) {
@@ -242,12 +248,12 @@
               (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
             );
 
-            const success = response.ok && !data.errors;
+            const success = response.ok && !hasGraphQLErrors(data);
             if (isRateLimited) {
               rlog('warn', 'GraphQL rate limited (200) in content script on mute', { subredditId, errors: data.errors });
               sendResponse({ success: false, status: response.status, rateLimited: true });
             } else {
-              rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+              rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
               sendResponse({ success, status: response.status });
             }
           } catch (e) {
@@ -288,12 +294,12 @@
               (typeof err.message === 'string' && err.message.toLowerCase().includes('too many requests'))
             );
 
-            const success = response.ok && !data.errors;
+            const success = response.ok && !hasGraphQLErrors(data);
             if (isRateLimited) {
               rlog('warn', 'GraphQL rate limited (200) in content script on unmute', { subredditId, errors: data.errors });
               sendResponse({ success: false, status: response.status, rateLimited: true });
             } else {
-              rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: !!data.errors });
+              rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
               sendResponse({ success, status: response.status });
             }
           } catch (e) {
@@ -493,6 +499,18 @@
           csrfToken: getCsrfToken()
         }).then(response => {
           if (!response?.success) {
+            let reason = 'no response — worker unreachable';
+            if (response?.status) {
+              if (response.rateLimited && response.retrySec) {
+                reason = `mutation_cooldown, retry ${response.retrySec}s`;
+              } else if (response.error) {
+                reason = String(response.error);
+              } else {
+                reason = `status ${response.status}`;
+              }
+            } else if (response?.error) {
+              reason = String(response.error);
+            }
             const detail = {
               author,
               redditorId: authorId,
@@ -501,15 +519,7 @@
               retrySec: response?.retrySec,
               raw: response
             };
-            rlog('error', 'Manual block failed', detail);
-            let reason = 'no response — worker unreachable';
-            if (response?.status) {
-              if (response.rateLimited && response.retrySec) {
-                reason = `mutation_cooldown, retry ${response.retrySec}s`;
-              } else {
-                reason = response.status;
-              }
-            }
+            rlog('error', `Manual block failed u/${author}. Reason: ${reason}.`, detail);
             showToast(`Failed to block u/${author} (${reason})`);
           }
         });
@@ -539,6 +549,18 @@
               hideSubredditPosts(subredditId, subredditName);
               showToast(`Muted ${subredditName}`);
             } else {
+              let reason = 'no response — worker unreachable';
+              if (response?.status) {
+                if (response.rateLimited && response.retrySec) {
+                  reason = `mutation_cooldown, retry ${response.retrySec}s`;
+                } else if (response.error) {
+                  reason = String(response.error);
+                } else {
+                  reason = `status ${response.status}`;
+                }
+              } else if (response?.error) {
+                reason = String(response.error);
+              }
               const detail = {
                 subredditId,
                 subredditName,
@@ -547,15 +569,7 @@
                 retrySec: response?.retrySec,
                 raw: response
               };
-              rlog('error', 'Mute subreddit failed', detail);
-              let reason = 'no response — worker unreachable';
-              if (response?.status) {
-                if (response.rateLimited && response.retrySec) {
-                  reason = `mutation_cooldown, retry ${response.retrySec}s`;
-                } else {
-                  reason = response.status;
-                }
-              }
+              rlog('error', `Mute subreddit failed ${subredditName}. Reason: ${reason}.`, detail);
               showToast(`Failed to mute ${subredditName} (${reason})`);
             }
           });
