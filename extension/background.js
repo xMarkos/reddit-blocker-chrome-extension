@@ -1374,8 +1374,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'MANUAL_BLOCK': {
-          const { username, redditorId } = message;
-          rlog('info', 'Manual block requested', { username, redditorId });
+          const { username, redditorId, csrfToken } = message;
+          // Adopt CSRF token from content script if we don't have one yet (never overwrite valid with empty)
+          if (!latestCsrfToken && typeof csrfToken === 'string' && csrfToken) {
+            latestCsrfToken = csrfToken;
+          }
+          rlog('info', 'Manual block requested', { username, redditorId, hasCsrf: !!latestCsrfToken });
 
           const result = await blockUserGraphQL(username, redditorId);
           if (result.success) {
@@ -1396,8 +1400,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'MUTE_SUB': {
-          const { subredditId, subredditName } = message;
-          rlog('info', 'Mute subreddit requested', { subredditId, subredditName });
+          const { subredditId, subredditName, csrfToken } = message;
+          // Adopt CSRF token from content script if we don't have one yet (never overwrite valid with empty)
+          if (!latestCsrfToken && typeof csrfToken === 'string' && csrfToken) {
+            latestCsrfToken = csrfToken;
+          }
+          rlog('info', 'Mute subreddit requested', { subredditId, subredditName, hasCsrf: !!latestCsrfToken });
 
           const result = await muteSubredditGraphQL(subredditId, latestCsrfToken);
           if (result.success) {
@@ -1421,8 +1429,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'UNMUTE_SUB': {
-          const { subredditId, subredditName } = message;
-          rlog('info', 'Unmute subreddit requested', { subredditId, subredditName });
+          const { subredditId, subredditName, csrfToken } = message;
+          // Adopt CSRF token from content script if we don't have one yet (never overwrite valid with empty)
+          if (!latestCsrfToken && typeof csrfToken === 'string' && csrfToken) {
+            latestCsrfToken = csrfToken;
+          }
+          rlog('info', 'Unmute subreddit requested', { subredditId, subredditName, hasCsrf: !!latestCsrfToken });
 
           const result = await unmuteSubredditGraphQL(subredditId, latestCsrfToken);
           if (result.success) {

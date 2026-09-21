@@ -489,10 +489,28 @@
         sendMessage({
           type: 'MANUAL_BLOCK',
           username: author,
-          redditorId: authorId
+          redditorId: authorId,
+          csrfToken: getCsrfToken()
         }).then(response => {
           if (!response?.success) {
-            showToast(`Failed to block u/${author}`);
+            const detail = {
+              author,
+              redditorId: authorId,
+              status: response?.status,
+              rateLimited: response?.rateLimited,
+              retrySec: response?.retrySec,
+              raw: response
+            };
+            rlog('error', 'Manual block failed', detail);
+            let reason = 'no response — worker unreachable';
+            if (response?.status) {
+              if (response.rateLimited && response.retrySec) {
+                reason = `mutation_cooldown, retry ${response.retrySec}s`;
+              } else {
+                reason = response.status;
+              }
+            }
+            showToast(`Failed to block u/${author} (${reason})`);
           }
         });
         rlog('info', 'Manual block menu item clicked', { author, authorId });
@@ -513,14 +531,32 @@
           sendMessage({
             type: 'MUTE_SUB',
             subredditId,
-            subredditName
+            subredditName,
+            csrfToken: getCsrfToken()
           }).then(response => {
             if (response?.success) {
               // Hide all posts from this subreddit
               hideSubredditPosts(subredditId, subredditName);
               showToast(`Muted ${subredditName}`);
             } else {
-              showToast(`Failed to mute ${subredditName}`);
+              const detail = {
+                subredditId,
+                subredditName,
+                status: response?.status,
+                rateLimited: response?.rateLimited,
+                retrySec: response?.retrySec,
+                raw: response
+              };
+              rlog('error', 'Mute subreddit failed', detail);
+              let reason = 'no response — worker unreachable';
+              if (response?.status) {
+                if (response.rateLimited && response.retrySec) {
+                  reason = `mutation_cooldown, retry ${response.retrySec}s`;
+                } else {
+                  reason = response.status;
+                }
+              }
+              showToast(`Failed to mute ${subredditName} (${reason})`);
             }
           });
           rlog('info', 'Mute subreddit menu item clicked', { subredditName, subredditId });
