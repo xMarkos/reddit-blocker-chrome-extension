@@ -745,6 +745,36 @@ function hasGraphQLErrors(data) {
   return !!data?.errors;
 }
 
+// Extract a human-readable error from a GraphQL response body.
+// GraphQL always returns HTTP 200, so bare status is meaningless — the reason lives in
+// top-level errors[] or nested mutation payload errors / ok:false.
+function getGraphQLErrorMessage(data) {
+  try {
+    if (Array.isArray(data?.errors) && data.errors.length > 0) {
+      const first = data.errors[0];
+      if (typeof first?.message === 'string' && first.message) return first.message.slice(0, 300);
+      return JSON.stringify(first).slice(0, 300);
+    }
+    const payload = data?.data;
+    if (payload && typeof payload === 'object') {
+      for (const key of Object.keys(payload)) {
+        const node = payload[key];
+        if (!node || typeof node !== 'object') continue;
+        const nested = node.errors;
+        if (nested && (!Array.isArray(nested) || nested.length > 0)) {
+          const list = Array.isArray(nested) ? nested : [nested];
+          const f = list[0];
+          if (typeof f === 'string' && f) return f.slice(0, 300);
+          if (typeof f?.message === 'string' && f.message) return f.message.slice(0, 300);
+          return `mutation ${key} failed: ${JSON.stringify(f).slice(0, 200)}`;
+        }
+        if (node.ok === false) return `mutation ${key} returned ok:false`;
+      }
+    }
+  } catch (e) { /* ignore stringify issues */ }
+  return null;
+}
+
 // Direct fetch for mutations — bypasses token bucket queue (lookup lane)
 // Only gate is mutation cooldown (mutationLimitedUntil). Returns response with .status/.response on error.
 async function mutationFetch(url, options = {}) {
@@ -836,8 +866,8 @@ async function blockUserGraphQL(username, redditorId) {
       rlog('warn', 'GraphQL block 403/HTML, falling back to content script', { username, redditorId, status: response.status, contentType: response.headers.get('content-type') });
       return await blockUserGraphQLContentScript(username, redditorId, csrfToken);
     }
-    rlog('warn', 'GraphQL block failed (SW)', { username, redditorId, status: response.status, hasErrors: hasGraphQLErrors(data) });
-    return { success: false, status: response.status };
+    rlog('warn', `GraphQL block failed (SW) u/${username}. Reason: ${getGraphQLErrorMessage(data) || `HTTP ${response.status}`}.`, { username, redditorId, status: response.status, hasErrors: hasGraphQLErrors(data) });
+    return { success: false, status: response.status, error: getGraphQLErrorMessage(data) || `HTTP ${response.status}` };
   } catch (e) {
     rlog('warn', 'GraphQL block error (SW), falling back to content script', { username, redditorId, error: e.message });
     return await blockUserGraphQLContentScript(username, redditorId, csrfToken);
@@ -862,7 +892,7 @@ async function blockUserGraphQLContentScript(username, redditorId, csrfToken) {
       } else {
         rlog('warn', 'GraphQL block failed (content script)', { username, redditorId, status: response.status, error: response.error, rateLimited: response.rateLimited });
         // Pass through rateLimited and retrySec
-        resolve({ success: false, status: response.status || 'error', rateLimited: response.rateLimited, retrySec: response.retrySec });
+        resolve({ success: false, status: response.status || 'error', error: response.error, rateLimited: response.rateLimited, retrySec: response.retrySec });
       }
     });
   });
@@ -920,8 +950,8 @@ async function muteSubredditGraphQL(subredditId, csrfToken) {
       rlog('warn', 'GraphQL mute 403/HTML, falling back to content script', { subredditId, status: response.status, contentType: response.headers.get('content-type') });
       return await muteSubredditGraphQLContentScript(subredditId, csrfToken);
     }
-    rlog('warn', 'GraphQL mute failed (SW)', { subredditId, status: response.status, hasErrors: hasGraphQLErrors(data) });
-    return { success: false, status: response.status };
+    rlog('warn', `GraphQL mute failed (SW) ${subredditId}. Reason: ${getGraphQLErrorMessage(data) || `HTTP ${response.status}`}.`, { subredditId, status: response.status, hasErrors: hasGraphQLErrors(data) });
+    return { success: false, status: response.status, error: getGraphQLErrorMessage(data) || `HTTP ${response.status}` };
   } catch (e) {
     rlog('warn', 'GraphQL mute error (SW), falling back to content script', { subredditId, error: e.message });
     return await muteSubredditGraphQLContentScript(subredditId, csrfToken);
@@ -980,8 +1010,8 @@ async function unmuteSubredditGraphQL(subredditId, csrfToken) {
       rlog('warn', 'GraphQL unmute 403/HTML, falling back to content script', { subredditId, status: response.status, contentType: response.headers.get('content-type') });
       return await unmuteSubredditGraphQLContentScript(subredditId, csrfToken);
     }
-    rlog('warn', 'GraphQL unmute failed (SW)', { subredditId, status: response.status, hasErrors: hasGraphQLErrors(data) });
-    return { success: false, status: response.status };
+    rlog('warn', `GraphQL unmute failed (SW) ${subredditId}. Reason: ${getGraphQLErrorMessage(data) || `HTTP ${response.status}`}.`, { subredditId, status: response.status, hasErrors: hasGraphQLErrors(data) });
+    return { success: false, status: response.status, error: getGraphQLErrorMessage(data) || `HTTP ${response.status}` };
   } catch (e) {
     rlog('warn', 'GraphQL unmute error (SW), falling back to content script', { subredditId, error: e.message });
     return await unmuteSubredditGraphQLContentScript(subredditId, csrfToken);
@@ -1004,7 +1034,7 @@ async function muteSubredditGraphQLContentScript(subredditId, csrfToken) {
         resolve({ success: true, status: response.status });
       } else {
         rlog('warn', 'GraphQL mute failed (content script)', { subredditId, status: response.status, error: response.error, rateLimited: response.rateLimited });
-        resolve({ success: false, status: response.status || 'error', rateLimited: response.rateLimited, retrySec: response.retrySec });
+        resolve({ success: false, status: response.status || 'error', error: response.error, rateLimited: response.rateLimited, retrySec: response.retrySec });
       }
     });
   });
@@ -1026,7 +1056,7 @@ async function unmuteSubredditGraphQLContentScript(subredditId, csrfToken) {
         resolve({ success: true, status: response.status });
       } else {
         rlog('warn', 'GraphQL unmute failed (content script)', { subredditId, status: response.status, error: response.error, rateLimited: response.rateLimited });
-        resolve({ success: false, status: response.status || 'error', rateLimited: response.rateLimited, retrySec: response.retrySec });
+        resolve({ success: false, status: response.status || 'error', error: response.error, rateLimited: response.rateLimited, retrySec: response.retrySec });
       }
     });
   });
@@ -1398,9 +1428,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             rlog('info', 'Manual block succeeded', { username, redditorId });
             sendResponse({ success: true, username, redditorId, status: result.status });
           } else {
-            rlog('warn', 'Manual block failed', { username, redditorId, status: result.status, rateLimited: result.rateLimited });
-            // Pass through rateLimited and retrySec for friendly toast
-            sendResponse({ success: false, username, redditorId, status: result.status, rateLimited: result.rateLimited, retrySec: result.retrySec });
+            rlog('warn', `Manual block failed u/${username}. Reason: ${result.error || result.status || 'unknown'}.`, { username, redditorId, status: result.status, error: result.error, rateLimited: result.rateLimited });
+            // Pass through error + rateLimited and retrySec for friendly toast
+            sendResponse({ success: false, username, redditorId, status: result.status, error: result.error, rateLimited: result.rateLimited, retrySec: result.retrySec });
           }
           break;
         }
@@ -1428,8 +1458,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             rlog('info', 'Mute subreddit succeeded', { subredditId, subredditName });
             sendResponse({ success: true, subredditId, subredditName, status: result.status });
           } else {
-            rlog('warn', 'Mute subreddit failed', { subredditId, subredditName, status: result.status, rateLimited: result.rateLimited });
-            sendResponse({ success: false, subredditId, subredditName, status: result.status, rateLimited: result.rateLimited, retrySec: result.retrySec });
+            rlog('warn', `Mute subreddit failed ${subredditName}. Reason: ${result.error || result.status || 'unknown'}.`, { subredditId, subredditName, status: result.status, error: result.error, rateLimited: result.rateLimited });
+            sendResponse({ success: false, subredditId, subredditName, status: result.status, error: result.error, rateLimited: result.rateLimited, retrySec: result.retrySec });
           }
           break;
         }
@@ -1452,8 +1482,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             rlog('info', 'Unmute subreddit succeeded', { subredditId, subredditName });
             sendResponse({ success: true, subredditId, subredditName, status: result.status });
           } else {
-            rlog('warn', 'Unmute subreddit failed', { subredditId, subredditName, status: result.status, rateLimited: result.rateLimited });
-            sendResponse({ success: false, subredditId, subredditName, status: result.status, rateLimited: result.rateLimited, retrySec: result.retrySec });
+            rlog('warn', `Unmute subreddit failed ${subredditName}. Reason: ${result.error || result.status || 'unknown'}.`, { subredditId, subredditName, status: result.status, error: result.error, rateLimited: result.rateLimited });
+            sendResponse({ success: false, subredditId, subredditName, status: result.status, error: result.error, rateLimited: result.rateLimited, retrySec: result.retrySec });
           }
           break;
         }
@@ -1499,7 +1529,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 sendResponse({ success: false, status: response.status, rateLimited: true });
               } else {
                 rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
-                sendResponse({ success, status: response.status });
+                sendResponse({ success, status: response.status, error: success ? undefined : (getGraphQLErrorMessage(data) || (response.status !== 200 ? `HTTP ${response.status}` : 'unknown GraphQL error')) });
               }
             } catch (e) {
               rlog('error', 'Content script GraphQL mute error', { subredditId, error: e.message });
@@ -1545,7 +1575,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 sendResponse({ success: false, status: response.status, rateLimited: true });
               } else {
                 rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
-                sendResponse({ success, status: response.status });
+                sendResponse({ success, status: response.status, error: success ? undefined : (getGraphQLErrorMessage(data) || (response.status !== 200 ? `HTTP ${response.status}` : 'unknown GraphQL error')) });
               }
             } catch (e) {
               rlog('error', 'Content script GraphQL unmute error', { subredditId, error: e.message });

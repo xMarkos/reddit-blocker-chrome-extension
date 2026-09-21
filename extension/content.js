@@ -30,6 +30,34 @@
     return !!data?.errors;
   }
 
+  // GraphQL always returns HTTP 200 — the reason lives in errors[] / nested payload, never in bare status
+  function getGraphQLErrorMessage(data) {
+    try {
+      if (Array.isArray(data?.errors) && data.errors.length > 0) {
+        const first = data.errors[0];
+        if (typeof first?.message === 'string' && first.message) return first.message.slice(0, 300);
+        return JSON.stringify(first).slice(0, 300);
+      }
+      const payload = data?.data;
+      if (payload && typeof payload === 'object') {
+        for (const key of Object.keys(payload)) {
+          const node = payload[key];
+          if (!node || typeof node !== 'object') continue;
+          const nested = node.errors;
+          if (nested && (!Array.isArray(nested) || nested.length > 0)) {
+            const list = Array.isArray(nested) ? nested : [nested];
+            const f = list[0];
+            if (typeof f === 'string' && f) return f.slice(0, 300);
+            if (typeof f?.message === 'string' && f.message) return f.message.slice(0, 300);
+            return `mutation ${key} failed: ${JSON.stringify(f).slice(0, 200)}`;
+          }
+          if (node.ok === false) return `mutation ${key} returned ok:false`;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
   // State
   let processedPosts = new WeakMap(); // reassigned (not mutated) by reprocessVisiblePosts — WeakMap has no clear()
   const feedRepetition = new Map();
@@ -208,7 +236,7 @@
               sendResponse({ success: false, status: response.status, rateLimited: true });
             } else {
               rlog('info', 'Content script GraphQL block result', { username, redditorId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
-              sendResponse({ success, status: response.status });
+              sendResponse({ success, status: response.status, error: success ? undefined : (getGraphQLErrorMessage(data) || (response.status !== 200 ? `HTTP ${response.status}` : 'unknown GraphQL error')) });
             }
           } catch (e) {
             rlog('error', 'Content script GraphQL block error', { username: message.username, error: e.message });
@@ -254,7 +282,7 @@
               sendResponse({ success: false, status: response.status, rateLimited: true });
             } else {
               rlog('info', 'Content script GraphQL mute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
-              sendResponse({ success, status: response.status });
+              sendResponse({ success, status: response.status, error: success ? undefined : (getGraphQLErrorMessage(data) || (response.status !== 200 ? `HTTP ${response.status}` : 'unknown GraphQL error')) });
             }
           } catch (e) {
             rlog('error', 'Content script GraphQL mute error', { subredditId: message.subredditId, error: e.message });
@@ -300,7 +328,7 @@
               sendResponse({ success: false, status: response.status, rateLimited: true });
             } else {
               rlog('info', 'Content script GraphQL unmute result', { subredditId, status: response.ok ? 'ok' : 'failed', hasErrors: hasGraphQLErrors(data) });
-              sendResponse({ success, status: response.status });
+              sendResponse({ success, status: response.status, error: success ? undefined : (getGraphQLErrorMessage(data) || (response.status !== 200 ? `HTTP ${response.status}` : 'unknown GraphQL error')) });
             }
           } catch (e) {
             rlog('error', 'Content script GraphQL unmute error', { subredditId: message.subredditId, error: e.message });
@@ -500,16 +528,18 @@
         }).then(response => {
           if (!response?.success) {
             let reason = 'no response — worker unreachable';
-            if (response?.status) {
+            if (response) {
               if (response.rateLimited && response.retrySec) {
                 reason = `mutation_cooldown, retry ${response.retrySec}s`;
               } else if (response.error) {
                 reason = String(response.error);
+              } else if (typeof response.status === 'string' && response.status) {
+                reason = response.status;
+              } else if (typeof response.status === 'number' && response.status !== 200) {
+                reason = `HTTP ${response.status}`;
               } else {
-                reason = `status ${response.status}`;
+                reason = 'unknown GraphQL error';
               }
-            } else if (response?.error) {
-              reason = String(response.error);
             }
             const detail = {
               author,
