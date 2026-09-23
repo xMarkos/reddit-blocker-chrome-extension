@@ -12,7 +12,7 @@
     }
 
     body {
-      width: 320px;
+      width: 480px;
       min-height: 400px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       font-size: 13px;
@@ -101,6 +101,34 @@
       }
     }
 
+    /* Two-column rows (wide popup) */
+    .cols {
+      display: flex;
+      gap: 16px;
+    }
+
+    .cols > .section {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .cols .mode-selector {
+      flex-direction: column;
+    }
+
+    .stats-col {
+      flex: 0 0 140px;
+    }
+
+    .stats-col .stats-grid {
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+
+    .log-col {
+      flex: 1;
+    }
+
     /* Mode selector */
     .mode-selector {
       display: flex;
@@ -181,10 +209,10 @@
       letter-spacing: 0.5px;
     }
 
-    /* Recent actions */
+    /* Recent actions — fully visible, no nested scroll (popup itself fits under the browser cap) */
     .log-list {
-      max-height: 200px;
-      overflow-y: auto;
+      max-height: none;
+      overflow: visible;
     }
 
     .log-item {
@@ -211,7 +239,7 @@
 
     .log-user {
       font-weight: 500;
-      max-width: 120px;
+      max-width: 90px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -420,6 +448,7 @@
       <span id="statusBadge" class="status-badge active">Active</span>
     </header>
 
+    <div class="cols">
     <div class="section">
       <div class="section-title">Mode</div>
       <div class="mode-selector">
@@ -447,8 +476,10 @@
       </div>
       <div class="mode-desc" id="hardBlockDesc">Requires "Hard" mode above. Blocks users via Reddit API.</div>
     </div>
+    </div>
 
-    <div class="section">
+    <div class="cols">
+    <div class="section stats-col">
       <div class="section-title">Today's Stats</div>
       <div class="stats-grid">
         <div class="stat-card">
@@ -462,11 +493,12 @@
       </div>
     </div>
 
-    <div class="section">
+    <div class="section log-col">
       <div class="section-title">Recent Actions</div>
       <div id="logList" class="log-list">
         <div class="log-empty">Loading...</div>
       </div>
+    </div>
     </div>
 
     <footer>
