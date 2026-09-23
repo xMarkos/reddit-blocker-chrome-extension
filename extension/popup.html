@@ -209,10 +209,10 @@
       letter-spacing: 0.5px;
     }
 
-    /* Recent actions — fully visible, no nested scroll (popup itself fits under the browser cap) */
+    /* Recent actions — inner scroll sized to ~5 rows, up to 20 entries */
     .log-list {
-      max-height: none;
-      overflow: visible;
+      max-height: 200px;
+      overflow-y: auto;
     }
 
     .log-item {

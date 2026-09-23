@@ -36,7 +36,7 @@ async function loadData() {
 
     const logResponse = await sendMessage({ type: 'GET_BLOCKLOG' });
     if (logResponse) {
-      renderLog(logResponse.log.slice(0, 5));
+      renderLog(logResponse.log.slice(0, 20));
     }
   } catch (e) {
     console.error('[Reddit Repost Guard] Popup load error:', e);
