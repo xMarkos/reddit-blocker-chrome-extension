@@ -1182,10 +1182,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             // 2. Cache-first: check verdictCache via lazy on-demand read with TTL
             const cachedVerdict = await getVerdictEntry(username);
             if (cachedVerdict) {
-              // Retry path: for 'hidden' verdicts with failed blockStatus in hard mode, re-attempt block
-              // Only if not already blocked, not in daily cap cooldown, and not already inflight
+              // Retry path: for 'hidden' verdicts with failed/unknown/unattempted blockStatus
+              // in hard mode, re-attempt block. 'unknown' = legacy migrated verdicts that never got an
+              // attempt; 'not_attempted' = hidden while in soft mode (or hard without opt-in) before the
+              // user switched to hard+opt-in. Only if not already blocked, not in daily cap cooldown,
+              // and not already inflight.
+              const blockState = cachedVerdict.blockStatus?.state;
               const needsRetry = cachedVerdict.verdict === 'hidden' &&
-                cachedVerdict.blockStatus?.state === 'failed' &&
+                (blockState === 'failed' || blockState === 'unknown' || blockState === 'not_attempted') &&
                 cachedVerdict.blockStatus?.status !== 'daily_cap' &&
                 settingsCache.mode === 'hard' &&
                 settingsCache.hardBlockEnabled &&
