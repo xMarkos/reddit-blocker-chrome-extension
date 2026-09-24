@@ -526,7 +526,10 @@
           redditorId: authorId,
           csrfToken: getCsrfToken()
         }).then(response => {
-          if (!response?.success) {
+          if (response?.success) {
+            rlog('info', `Manual block succeeded u/${author}.`);
+            showToast(`Blocked u/${author}`);
+          } else {
             let reason = 'no response — worker unreachable';
             if (response) {
               if (response.rateLimited && response.retrySec) {
@@ -580,16 +583,18 @@
               showToast(`Muted ${subredditName}`);
             } else {
               let reason = 'no response — worker unreachable';
-              if (response?.status) {
+              if (response) {
                 if (response.rateLimited && response.retrySec) {
                   reason = `mutation_cooldown, retry ${response.retrySec}s`;
                 } else if (response.error) {
                   reason = String(response.error);
+                } else if (typeof response.status === 'string' && response.status) {
+                  reason = response.status;
+                } else if (typeof response.status === 'number' && response.status !== 200) {
+                  reason = `HTTP ${response.status}`;
                 } else {
-                  reason = `status ${response.status}`;
+                  reason = 'unknown GraphQL error';
                 }
-              } else if (response?.error) {
-                reason = String(response.error);
               }
               const detail = {
                 subredditId,
