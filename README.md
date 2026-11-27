@@ -65,7 +65,7 @@ The extension is distributed as source and loaded unpacked — there is no store
 1. **Get the code**
 
    ```bash
-   git clone <this-repository-url>
+   git clone https://github.com/xMarkos/reddit-blocker-chrome-extension.git
    ```
 
    Or download the ZIP from GitHub and extract it.
